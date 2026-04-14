@@ -1,0 +1,44 @@
+import { contextBridge, ipcRenderer } from "electron";
+import type {
+  ConnectionSnapshot,
+  ParsedSample,
+  ParserStats,
+  PidValues,
+  PidWriteResult,
+  PortConfig,
+  SerialPortOption,
+  StoredSettings
+} from "@shared/types";
+
+const wrapSubscription = <T>(
+  channel: string,
+  listener: (payload: T) => void
+): (() => void) => {
+  const handler = (_event: unknown, payload: T) => listener(payload);
+  ipcRenderer.on(channel, handler);
+  return () => {
+    ipcRenderer.removeListener(channel, handler);
+  };
+};
+
+const api = {
+  listPorts: (): Promise<SerialPortOption[]> => ipcRenderer.invoke("serial:listPorts"),
+  getSettings: (): Promise<StoredSettings> => ipcRenderer.invoke("settings:get"),
+  openConnection: (config: PortConfig): Promise<ConnectionSnapshot> =>
+    ipcRenderer.invoke("serial:open", config),
+  closeConnection: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:close"),
+  reconnect: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:reconnect"),
+  getConnectionSnapshot: (): Promise<ConnectionSnapshot> =>
+    ipcRenderer.invoke("serial:getSnapshot"),
+  writePid: (pid: PidValues): Promise<PidWriteResult> => ipcRenderer.invoke("serial:writePid", pid),
+  onConnection: (listener: (payload: ConnectionSnapshot) => void): (() => void) =>
+    wrapSubscription("serial:connection", listener),
+  onSample: (listener: (payload: ParsedSample) => void): (() => void) =>
+    wrapSubscription("serial:sample", listener),
+  onParserStats: (listener: (payload: ParserStats) => void): (() => void) =>
+    wrapSubscription("serial:parserStats", listener)
+};
+
+contextBridge.exposeInMainWorld("pidApi", api);
+
+export type PidApi = typeof api;
