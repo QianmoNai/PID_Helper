@@ -7,6 +7,7 @@ interface ConnectionPanelProps {
   connection: ConnectionSnapshot;
   onRefreshPorts(): Promise<void>;
   onOpenTraceWindow(): Promise<void>;
+  onOpenLogDirectory(): Promise<void>;
   onChangeField<K extends keyof PortConfig>(field: K, value: PortConfig[K]): void;
   onOpen(): Promise<void>;
   onClose(): Promise<void>;
@@ -21,6 +22,7 @@ export const ConnectionPanel = ({
   connection,
   onRefreshPorts,
   onOpenTraceWindow,
+  onOpenLogDirectory,
   onChangeField,
   onOpen,
   onClose,
@@ -123,6 +125,9 @@ export const ConnectionPanel = ({
         </button>
         <button className="ghost-button" onClick={() => void onOpenTraceWindow()}>
           数据流详情
+        </button>
+        <button className="ghost-button" onClick={() => void onOpenLogDirectory()}>
+          打开日志目录
         </button>
       </div>
 

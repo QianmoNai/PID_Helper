@@ -181,6 +181,68 @@ describe("SerialService", () => {
     await cleanupSettingsDir(settingsPath);
   });
 
+  it("supports setting a closed-loop target value for optimization tests", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const samples: ParsedSample[] = [];
+
+    service.on("sample", (sample) => {
+      samples.push(sample);
+    });
+
+    await service.openConnection(mockConfig);
+    await vi.advanceTimersByTimeAsync(260);
+
+    const setpointPromise = service.setSetpoint(24);
+    await vi.advanceTimersByTimeAsync(260);
+    await expect(setpointPromise).resolves.toMatchObject({
+      ok: true,
+      message: "设备已应用目标值 24.000"
+    });
+    await vi.advanceTimersByTimeAsync(900);
+
+    expect(samples.some((sample) => Math.abs(sample.target - 24) < 0.001)).toBe(true);
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("can overshoot the target in closed loop when the PID is more aggressive", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const samples: ParsedSample[] = [];
+
+    service.on("sample", (sample) => {
+      samples.push(sample);
+    });
+
+    await service.openConnection(mockConfig);
+    await vi.advanceTimersByTimeAsync(260);
+
+    const pidPromise = service.writePid({
+      p: 3.2,
+      i: 1.1,
+      d: 0.22
+    });
+    await vi.advanceTimersByTimeAsync(260);
+    await pidPromise;
+
+    const targetSetpoint = 28;
+    const setpointPromise = service.setSetpoint(targetSetpoint);
+    await vi.advanceTimersByTimeAsync(260);
+    await setpointPromise;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const targetSamples = samples.filter(
+      (sample) => Math.abs(sample.target - targetSetpoint) < 0.001
+    );
+    expect(targetSamples.length).toBeGreaterThan(0);
+    expect(targetSamples.some((sample) => sample.actual > targetSetpoint + 0.2)).toBe(true);
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
   it("settles the mock open-loop response enough for steady-state based identification", async () => {
     const settingsPath = await createTempSettingsPath();
     const service = new SerialService(new SettingsRepository(settingsPath));

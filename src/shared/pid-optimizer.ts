@@ -1,0 +1,419 @@
+import type {
+  OptimizationConfig,
+  ParsedSample,
+  PerformanceMetrics,
+  PidValues
+} from "@shared/types";
+
+interface TimeDomain {
+  stepStartedAt: number;
+  getSampleTime(sample: ParsedSample): number;
+}
+
+interface ClosedLoopInput {
+  samples: ParsedSample[];
+  stepStartedAt: number;
+  targetSetpoint: number;
+  baselineDurationMs?: number;
+  tailDurationMs?: number;
+}
+
+export interface ClosedLoopSettledDiagnostics {
+  settled: boolean;
+  reason:
+    | "steady"
+    | "not-enough-baseline"
+    | "not-enough-post-step"
+    | "too-small-step"
+    | "warming-up"
+    | "not-enough-tail-samples"
+    | "error-out-of-band"
+    | "input-ripple-too-large";
+  baselineSampleCount: number;
+  postStepSampleCount: number;
+  tailSampleCount: number;
+  elapsedMs: number;
+  baselineValue: number;
+  stepAmplitude: number;
+  acceptableBand: number;
+  maxTailError: number;
+  inputRipple: number;
+  inputRippleLimit: number;
+}
+
+const average = (values: number[]): number =>
+  values.reduce((sum, value) => sum + value, 0) / values.length;
+
+const clamp = (value: number, min: number, max: number): number =>
+  Math.min(max, Math.max(min, value));
+
+const compareByTime = (
+  left: ParsedSample,
+  right: ParsedSample,
+  getSampleTime: (sample: ParsedSample) => number
+): number => getSampleTime(left) - getSampleTime(right);
+
+const resolveTimeDomain = (
+  samples: ParsedSample[],
+  stepStartedAt: number,
+  baselineDurationMs: number
+): TimeDomain => {
+  const baselineByReceiveTime = samples
+    .filter(
+      (sample) =>
+        sample.receivedAt < stepStartedAt &&
+        stepStartedAt - sample.receivedAt <= baselineDurationMs &&
+        Number.isFinite(sample.sampleTimestampMs)
+    )
+    .sort((left, right) => left.receivedAt - right.receivedAt);
+
+  const lastBaselineSample = baselineByReceiveTime.at(-1);
+  if (!lastBaselineSample) {
+    return {
+      stepStartedAt,
+      getSampleTime: (sample) => sample.receivedAt
+    };
+  }
+
+  const offsetMs = lastBaselineSample.receivedAt - lastBaselineSample.sampleTimestampMs;
+  return {
+    stepStartedAt: stepStartedAt - offsetMs,
+    getSampleTime: (sample) => sample.sampleTimestampMs
+  };
+};
+
+export const inspectClosedLoopSettling = ({
+  samples,
+  stepStartedAt,
+  targetSetpoint,
+  baselineDurationMs = 500,
+  tailDurationMs = 900
+}: ClosedLoopInput): ClosedLoopSettledDiagnostics => {
+  const timeDomain = resolveTimeDomain(samples, stepStartedAt, baselineDurationMs);
+  const relevant = samples
+    .filter(
+      (sample) =>
+        timeDomain.getSampleTime(sample) >= timeDomain.stepStartedAt - baselineDurationMs
+    )
+    .sort((left, right) => compareByTime(left, right, timeDomain.getSampleTime));
+  const baselineSamples = relevant.filter(
+    (sample) =>
+      timeDomain.getSampleTime(sample) < timeDomain.stepStartedAt &&
+      timeDomain.stepStartedAt - timeDomain.getSampleTime(sample) <= baselineDurationMs
+  );
+  const postStepSamples = relevant.filter(
+    (sample) => timeDomain.getSampleTime(sample) >= timeDomain.stepStartedAt
+  );
+
+  if (baselineSamples.length < 2 || postStepSamples.length < 6) {
+    return {
+      settled: false,
+      reason:
+        baselineSamples.length < 2 ? "not-enough-baseline" : "not-enough-post-step",
+      baselineSampleCount: baselineSamples.length,
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs: 0,
+      baselineValue: 0,
+      stepAmplitude: 0,
+      acceptableBand: 0,
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: 0
+    };
+  }
+
+  const baselineValue = average(baselineSamples.map((sample) => sample.actual));
+  const stepAmplitude = Math.abs(targetSetpoint - baselineValue);
+  if (!Number.isFinite(stepAmplitude) || stepAmplitude <= 0.2) {
+    return {
+      settled: false,
+      reason: "too-small-step",
+      baselineSampleCount: baselineSamples.length,
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs: 0,
+      baselineValue,
+      stepAmplitude,
+      acceptableBand: 0,
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: 0
+    };
+  }
+
+  const lastSample = postStepSamples.at(-1);
+  if (!lastSample) {
+    return {
+      settled: false,
+      reason: "not-enough-post-step",
+      baselineSampleCount: baselineSamples.length,
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs: 0,
+      baselineValue,
+      stepAmplitude,
+      acceptableBand: 0,
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: 0
+    };
+  }
+
+  const lastTimestamp = timeDomain.getSampleTime(lastSample);
+  const elapsedMs = lastTimestamp - timeDomain.stepStartedAt;
+  if (elapsedMs < Math.max(tailDurationMs, 1_200)) {
+    return {
+      settled: false,
+      reason: "warming-up",
+      baselineSampleCount: baselineSamples.length,
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs,
+      baselineValue,
+      stepAmplitude,
+      acceptableBand: Math.max(stepAmplitude * 0.05, 0.2),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Math.max(0.18, stepAmplitude * 0.03)
+    };
+  }
+
+  const tailSamples = postStepSamples.filter(
+    (sample) => lastTimestamp - timeDomain.getSampleTime(sample) <= tailDurationMs
+  );
+  if (tailSamples.length < 5) {
+    return {
+      settled: false,
+      reason: "not-enough-tail-samples",
+      baselineSampleCount: baselineSamples.length,
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: tailSamples.length,
+      elapsedMs,
+      baselineValue,
+      stepAmplitude,
+      acceptableBand: Math.max(stepAmplitude * 0.05, 0.2),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Math.max(0.18, stepAmplitude * 0.03)
+    };
+  }
+
+  const acceptableBand = Math.max(stepAmplitude * 0.05, 0.2);
+  const tailErrors = tailSamples.map((sample) => Math.abs(targetSetpoint - sample.actual));
+  const tailInputs = tailSamples.map((sample) => sample.input);
+  const maxTailError = Math.max(...tailErrors);
+  const inputRipple = Math.max(...tailInputs) - Math.min(...tailInputs);
+  const inputRippleLimit = Math.max(0.18, stepAmplitude * 0.03);
+  const settled = maxTailError <= acceptableBand && inputRipple <= inputRippleLimit;
+
+  return {
+    settled,
+    reason:
+      maxTailError > acceptableBand
+        ? "error-out-of-band"
+        : inputRipple > inputRippleLimit
+          ? "input-ripple-too-large"
+          : "steady",
+    baselineSampleCount: baselineSamples.length,
+    postStepSampleCount: postStepSamples.length,
+    tailSampleCount: tailSamples.length,
+    elapsedMs,
+    baselineValue: Number(baselineValue.toFixed(4)),
+    stepAmplitude: Number(stepAmplitude.toFixed(4)),
+    acceptableBand: Number(acceptableBand.toFixed(4)),
+    maxTailError: Number(maxTailError.toFixed(4)),
+    inputRipple: Number(inputRipple.toFixed(4)),
+    inputRippleLimit: Number(inputRippleLimit.toFixed(4))
+  };
+};
+
+export const detectClosedLoopSettled = (input: ClosedLoopInput): boolean =>
+  inspectClosedLoopSettling(input).settled;
+
+export const evaluateClosedLoopResponse = ({
+  samples,
+  stepStartedAt,
+  targetSetpoint,
+  baselineDurationMs = 500,
+  tailDurationMs = 900
+}: ClosedLoopInput): PerformanceMetrics => {
+  const timeDomain = resolveTimeDomain(samples, stepStartedAt, baselineDurationMs);
+  const relevant = samples
+    .filter(
+      (sample) =>
+        timeDomain.getSampleTime(sample) >= timeDomain.stepStartedAt - baselineDurationMs
+    )
+    .sort((left, right) => compareByTime(left, right, timeDomain.getSampleTime));
+  const baselineSamples = relevant.filter(
+    (sample) =>
+      timeDomain.getSampleTime(sample) < timeDomain.stepStartedAt &&
+      timeDomain.stepStartedAt - timeDomain.getSampleTime(sample) <= baselineDurationMs
+  );
+  const postStepSamples = relevant.filter(
+    (sample) => timeDomain.getSampleTime(sample) >= timeDomain.stepStartedAt
+  );
+
+  if (baselineSamples.length < 2 || postStepSamples.length < 6) {
+    throw new Error("闭环优化采样点不足，无法完成评分");
+  }
+
+  const baselineValue = average(baselineSamples.map((sample) => sample.actual));
+  const stepAmplitude = Math.abs(targetSetpoint - baselineValue);
+  if (!Number.isFinite(stepAmplitude) || stepAmplitude <= 0.2) {
+    throw new Error("设定值阶跃过小，无法进行闭环优化");
+  }
+
+  let itae = 0;
+  for (let index = 1; index < postStepSamples.length; index += 1) {
+    const previous = postStepSamples[index - 1];
+    const current = postStepSamples[index];
+    const dtSeconds =
+      (timeDomain.getSampleTime(current) - timeDomain.getSampleTime(previous)) / 1000;
+    if (dtSeconds <= 0) {
+      continue;
+    }
+
+    const elapsedSeconds =
+      (timeDomain.getSampleTime(current) - timeDomain.stepStartedAt) / 1000;
+    const error = Math.abs(targetSetpoint - current.actual);
+    itae += error * Math.max(elapsedSeconds, 0) * dtSeconds;
+  }
+
+  const direction = targetSetpoint >= baselineValue ? 1 : -1;
+  const actualValues = postStepSamples.map((sample) => sample.actual);
+  const peakValue =
+    direction > 0 ? Math.max(...actualValues) : Math.min(...actualValues);
+  const overshoot =
+    direction > 0
+      ? Math.max(0, peakValue - targetSetpoint) / stepAmplitude
+      : Math.max(0, targetSetpoint - peakValue) / stepAmplitude;
+
+  const settleBand = Math.max(stepAmplitude * 0.05, 0.2);
+  const stableHoldMs = 600;
+  let settlingTimeMs = timeDomain.getSampleTime(postStepSamples.at(-1)!) - timeDomain.stepStartedAt;
+  for (let index = 0; index < postStepSamples.length; index += 1) {
+    const sample = postStepSamples[index];
+    const sampleTime = timeDomain.getSampleTime(sample);
+    const windowSamples = postStepSamples.filter(
+      (candidate) =>
+        timeDomain.getSampleTime(candidate) >= sampleTime &&
+        timeDomain.getSampleTime(candidate) <= sampleTime + stableHoldMs
+    );
+
+    if (
+      windowSamples.length >= 4 &&
+      windowSamples.every(
+        (candidate) => Math.abs(targetSetpoint - candidate.actual) <= settleBand
+      )
+    ) {
+      settlingTimeMs = sampleTime - timeDomain.stepStartedAt;
+      break;
+    }
+  }
+
+  const lastTimestamp = timeDomain.getSampleTime(postStepSamples.at(-1)!);
+  const tailSamples = postStepSamples.filter(
+    (sample) => lastTimestamp - timeDomain.getSampleTime(sample) <= tailDurationMs
+  );
+  const steadyError = average(
+    tailSamples.map((sample) => Math.abs(targetSetpoint - sample.actual))
+  );
+  const tailInputs = tailSamples.map((sample) => sample.input);
+  const controlRipple = Math.max(...tailInputs) - Math.min(...tailInputs);
+
+  const score =
+    itae +
+    overshoot * 0.8 +
+    (settlingTimeMs / 1000) * 0.6 +
+    steadyError * 0.4 +
+    controlRipple * 0.2;
+
+  return {
+    itae: Number(itae.toFixed(4)),
+    overshoot: Number(overshoot.toFixed(4)),
+    settlingTimeMs: Number(settlingTimeMs.toFixed(0)),
+    steadyError: Number(steadyError.toFixed(4)),
+    controlRipple: Number(controlRipple.toFixed(4)),
+    score: Number(score.toFixed(4))
+  };
+};
+
+export const combinePerformanceMetrics = (
+  metricsList: PerformanceMetrics[]
+): PerformanceMetrics => {
+  if (metricsList.length === 0) {
+    throw new Error("没有可合并的闭环性能指标");
+  }
+
+  const averageMetric = (selector: (metrics: PerformanceMetrics) => number): number =>
+    metricsList.reduce((sum, metrics) => sum + selector(metrics), 0) / metricsList.length;
+
+  return {
+    itae: Number(averageMetric((metrics) => metrics.itae).toFixed(4)),
+    overshoot: Number(averageMetric((metrics) => metrics.overshoot).toFixed(4)),
+    settlingTimeMs: Number(averageMetric((metrics) => metrics.settlingTimeMs).toFixed(0)),
+    steadyError: Number(averageMetric((metrics) => metrics.steadyError).toFixed(4)),
+    controlRipple: Number(averageMetric((metrics) => metrics.controlRipple).toFixed(4)),
+    score: Number(averageMetric((metrics) => metrics.score).toFixed(4))
+  };
+};
+
+export const buildOptimizationTargets = (
+  config: OptimizationConfig
+): [number, number, number] => {
+  const center = Number(config.targetSetpoint.toFixed(3));
+  const delta = Number(config.maxStepDelta.toFixed(3));
+
+  return [
+    Number((center - delta).toFixed(3)),
+    center,
+    Number((center + delta).toFixed(3))
+  ];
+};
+
+export const generatePidCandidates = (
+  currentPid: PidValues,
+  trialIndex: number
+): PidValues[] => {
+  const fieldOrder: Array<keyof PidValues> = ["p", "i", "d"];
+  const field = fieldOrder[trialIndex % fieldOrder.length];
+  const percent = field === "d" ? 0.05 : 0.1;
+  const baseValue = currentPid[field];
+  const delta = Math.max(Math.abs(baseValue) * percent, field === "d" ? 0.01 : 0.05);
+
+  return [delta, -delta].map((offset) => ({
+    ...currentPid,
+    [field]: Number(clamp(baseValue + offset, 0, 500).toFixed(3))
+  }));
+};
+
+export const isMeaningfulImprovement = (
+  baselineScore: number,
+  candidateScore: number
+): boolean => {
+  if (!Number.isFinite(baselineScore) || baselineScore <= 0) {
+    return candidateScore < baselineScore;
+  }
+
+  return (baselineScore - candidateScore) / baselineScore >= 0.03;
+};
+
+export const validateOptimizationTarget = (
+  currentSetpoint: number,
+  config: OptimizationConfig
+): string | null => {
+  if (!Number.isFinite(config.targetSetpoint)) {
+    return "测试目标值必须是有效数字";
+  }
+  if (Math.abs(config.targetSetpoint - currentSetpoint) > config.maxStepDelta) {
+    return `当前目标值必须落在测试目标值的正负 ${config.maxStepDelta.toFixed(3)} 范围内`;
+  }
+  if (config.maxStepDelta <= 0) {
+    return "目标值正负变化范围必须大于 0";
+  }
+  if (config.maxRounds < 1) {
+    return "最大轮数至少为 1";
+  }
+  return null;
+};

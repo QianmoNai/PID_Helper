@@ -1,35 +1,58 @@
-import type { ControlSnapshot, IdentificationSession } from "@shared/types";
+import type {
+  ControlSnapshot,
+  IdentificationSession,
+  OptimizationConfig,
+  OptimizationSession
+} from "@shared/types";
 
 interface IdentificationPrepPanelProps {
   connected: boolean;
   control: ControlSnapshot;
   draftOutput: number;
   identification: IdentificationSession;
+  optimization: OptimizationSession;
   onSetDraftOutput(value: number): void;
+  onSetOptimizationField<K extends keyof OptimizationConfig>(
+    field: K,
+    value: OptimizationConfig[K]
+  ): void;
   onEnterOpenLoop(): Promise<void>;
   onApplyOutput(): Promise<void>;
   onStopOutput(): Promise<void>;
   onRestoreClosedLoop(): Promise<void>;
   onRunAutoIdentification(): Promise<void>;
+  onRunClosedLoopOptimization(): Promise<void>;
+  onStopClosedLoopOptimization(): void;
 }
+
+const optimizationBusy = (status: OptimizationSession["status"]): boolean =>
+  status === "preparing" ||
+  status === "baseline" ||
+  status === "trial" ||
+  status === "evaluating" ||
+  status === "rolling_back";
 
 export const IdentificationPrepPanel = ({
   connected,
   control,
   draftOutput,
   identification,
+  optimization,
   onSetDraftOutput,
+  onSetOptimizationField,
   onEnterOpenLoop,
   onApplyOutput,
   onStopOutput,
   onRestoreClosedLoop,
-  onRunAutoIdentification
+  onRunAutoIdentification,
+  onRunClosedLoopOptimization,
+  onStopClosedLoopOptimization
 }: IdentificationPrepPanelProps) => (
   <section className="panel identification-panel">
     <div className="panel-heading">
       <div>
         <p className="eyebrow">Identification Prep</p>
-        <h2>自动辨识准备</h2>
+        <h2>自动辨识与闭环优化</h2>
       </div>
       <div className={`send-pill status-${control.mode === "open" ? "sending" : "success"}`}>
         {control.mode === "open" ? "OPEN LOOP" : "CLOSED LOOP"}
@@ -50,8 +73,8 @@ export const IdentificationPrepPanel = ({
         <strong>{identification.status}</strong>
       </div>
       <div className="metric-card">
-        <span>状态说明</span>
-        <strong>{identification.message}</strong>
+        <span>优化状态</span>
+        <strong>{optimization.status}</strong>
       </div>
     </div>
 
@@ -84,8 +107,9 @@ export const IdentificationPrepPanel = ({
     </div>
 
     <p className="inline-hint">
-      点击“一键自动辨识”后，会自动执行：进入开环、归零、固定输出阶跃、采曲线、计算建议
-      PID，并把结果写入下方草稿区，不会自动下发。
+      一键自动辨识会用开环阶跃给出 PID 初值；闭环自动优化会在闭环模式下围绕测试目标值做
+      负偏位置、目标位置、正偏位置这三个阶跃测试，并只在 P、I、D 三个参数上依次做小步试探，
+      变差就立即回退。
     </p>
 
     {identification.result ? (
@@ -119,7 +143,12 @@ export const IdentificationPrepPanel = ({
       <button
         className="primary-button"
         onClick={() => void onRunAutoIdentification()}
-        disabled={!connected || identification.status === "preparing" || identification.status === "running" || identification.status === "analyzing"}
+        disabled={
+          !connected ||
+          identification.status === "preparing" ||
+          identification.status === "running" ||
+          identification.status === "analyzing"
+        }
       >
         {identification.status === "preparing" ||
         identification.status === "running" ||
@@ -167,6 +196,166 @@ export const IdentificationPrepPanel = ({
       >
         恢复闭环
       </button>
+    </div>
+
+    <div className="optimization-panel">
+      <div className="panel-heading">
+        <div>
+          <p className="eyebrow">Closed Loop Optimization</p>
+          <h2>闭环自动优化</h2>
+        </div>
+        <div className={`send-pill status-${optimization.status === "failed" ? "failed" : optimizationBusy(optimization.status) ? "sending" : "success"}`}>
+          {optimization.status}
+        </div>
+      </div>
+
+      <div className="field-grid optimization-grid">
+        <label className="field">
+          <span>测试目标值 SP</span>
+          <input
+            className="number-input"
+            type="number"
+            step="0.1"
+            value={optimization.config.targetSetpoint}
+            onChange={(event) =>
+              onSetOptimizationField("targetSetpoint", Number(event.target.value))
+            }
+          />
+        </label>
+
+        <label className="field">
+          <span>目标值正负变化范围</span>
+          <input
+            className="number-input"
+            type="number"
+            step="0.1"
+            min={0.1}
+            value={optimization.config.maxStepDelta}
+            onChange={(event) =>
+              onSetOptimizationField("maxStepDelta", Number(event.target.value))
+            }
+          />
+        </label>
+
+        <label className="field">
+          <span>最大轮数</span>
+          <input
+            className="number-input"
+            type="number"
+            step="1"
+            min={1}
+            max={12}
+            value={optimization.config.maxRounds}
+            onChange={(event) =>
+              onSetOptimizationField("maxRounds", Number(event.target.value))
+            }
+          />
+        </label>
+      </div>
+
+      <div className="identification-grid">
+        <div className="metric-card">
+          <span>优化说明</span>
+          <strong>{optimization.message}</strong>
+        </div>
+        <div className="metric-card">
+          <span>当前轮次</span>
+          <strong>{optimization.round}</strong>
+        </div>
+        <div className="metric-card">
+          <span>基线 SP</span>
+          <strong>
+            {optimization.baselineSetpoint !== undefined
+              ? optimization.baselineSetpoint.toFixed(3)
+              : "--"}
+          </strong>
+        </div>
+        <div className="metric-card">
+          <span>三位置测试点</span>
+          <strong>
+            {(
+              optimization.config.targetSetpoint - optimization.config.maxStepDelta
+            ).toFixed(3)}{" "}
+            ~{" "}
+            {(
+              optimization.config.targetSetpoint + optimization.config.maxStepDelta
+            ).toFixed(3)}
+          </strong>
+        </div>
+        <div className="metric-card">
+          <span>当前最佳分数</span>
+          <strong>
+            {optimization.result ? optimization.result.bestMetrics.score.toFixed(3) : "--"}
+          </strong>
+        </div>
+      </div>
+
+      {optimization.result ? (
+        <div className="identification-grid">
+          <div className="metric-card">
+            <span>最佳 PID</span>
+            <strong>
+              {optimization.result.bestPid.p.toFixed(3)} /{" "}
+              {optimization.result.bestPid.i.toFixed(3)} /{" "}
+              {optimization.result.bestPid.d.toFixed(3)}
+            </strong>
+          </div>
+          <div className="metric-card">
+            <span>基线分数</span>
+            <strong>{optimization.result.baselineMetrics.score.toFixed(3)}</strong>
+          </div>
+          <div className="metric-card">
+            <span>接受次数</span>
+            <strong>{optimization.result.acceptedTrials}</strong>
+          </div>
+          <div className="metric-card">
+            <span>完成轮数</span>
+            <strong>{optimization.result.roundsCompleted}</strong>
+          </div>
+        </div>
+      ) : null}
+
+      {optimization.latestTrial ? (
+        <div className="identification-grid">
+          <div className="metric-card">
+            <span>最近候选 PID</span>
+            <strong>
+              {optimization.latestTrial.pid.p.toFixed(3)} /{" "}
+              {optimization.latestTrial.pid.i.toFixed(3)} /{" "}
+              {optimization.latestTrial.pid.d.toFixed(3)}
+            </strong>
+          </div>
+          <div className="metric-card">
+            <span>最近候选分数</span>
+            <strong>{optimization.latestTrial.metrics.score.toFixed(3)}</strong>
+          </div>
+          <div className="metric-card">
+            <span>结论</span>
+            <strong>{optimization.latestTrial.accepted ? "接受" : "回退"}</strong>
+          </div>
+          <div className="metric-card">
+            <span>原因</span>
+            <strong>{optimization.latestTrial.reason}</strong>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="button-row">
+        <button
+          className="primary-button"
+          onClick={() => void onRunClosedLoopOptimization()}
+          disabled={!connected || control.mode !== "closed" || optimizationBusy(optimization.status)}
+        >
+          {optimizationBusy(optimization.status) ? "优化中..." : "闭环自动优化"}
+        </button>
+        <button
+          className="secondary-button"
+          onClick={onStopClosedLoopOptimization}
+          disabled={!optimizationBusy(optimization.status)}
+        >
+          停止优化
+        </button>
+      </div>
     </div>
   </section>
 );

@@ -14,3 +14,8 @@ export const formatOpenLoopOutputPayload = (value: number): string =>
 
 export const formatOpenLoopOutputCommand = (value: number): Buffer =>
   buildProtocolFrame(formatOpenLoopOutputPayload(value));
+
+export const formatSetpointPayload = (value: number): string => `SP=${value.toFixed(3)}`;
+
+export const formatSetpointCommand = (value: number): Buffer =>
+  buildProtocolFrame(formatSetpointPayload(value));

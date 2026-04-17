@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildOptimizationTargets,
+  combinePerformanceMetrics,
+  detectClosedLoopSettled,
+  evaluateClosedLoopResponse,
+  generatePidCandidates,
+  inspectClosedLoopSettling,
+  isMeaningfulImprovement,
+  validateOptimizationTarget
+} from "@shared/pid-optimizer";
+import type { OptimizationConfig, ParsedSample } from "@shared/types";
+
+const buildClosedLoopSamples = (maxTimestamp = 5_000): ParsedSample[] => {
+  const deviceStepStartedAt = 1_000;
+  const setpoint = 24;
+  const baselineValue = 18;
+  const samples: ParsedSample[] = [];
+
+  for (let timestamp = 500; timestamp <= maxTimestamp; timestamp += 120) {
+    const elapsed = timestamp - deviceStepStartedAt;
+    const actual =
+      elapsed <= 0
+        ? baselineValue
+        : setpoint - (setpoint - baselineValue) * Math.exp(-elapsed / 650) + Math.sin(timestamp / 220) * 0.04;
+    const input =
+      elapsed <= 0
+        ? 0.38
+        : 0.38 + (0.52 - 0.38) * (1 - Math.exp(-elapsed / 300)) + Math.sin(timestamp / 300) * 0.01;
+
+    samples.push({
+      sampleTimestampMs: timestamp,
+      target: elapsed <= 0 ? baselineValue : setpoint,
+      actual: Number(actual.toFixed(3)),
+      input: Number(input.toFixed(3)),
+      error: Number((setpoint - actual).toFixed(3)),
+      receivedAt: timestamp + 300
+    });
+  }
+
+  return samples;
+};
+
+describe("pid optimizer", () => {
+  it("evaluates a closed-loop response into comparable metrics", () => {
+    const metrics = evaluateClosedLoopResponse({
+      samples: buildClosedLoopSamples(),
+      stepStartedAt: 1_300,
+      targetSetpoint: 24
+    });
+
+    expect(metrics.score).toBeGreaterThan(0);
+    expect(metrics.overshoot).toBeGreaterThanOrEqual(0);
+    expect(metrics.settlingTimeMs).toBeGreaterThan(0);
+    expect(metrics.steadyError).toBeLessThan(1);
+  });
+
+  it("detects when the closed-loop response has settled", () => {
+    const settled = detectClosedLoopSettled({
+      samples: buildClosedLoopSamples(),
+      stepStartedAt: 1_300,
+      targetSetpoint: 24
+    });
+
+    expect(settled).toBe(true);
+  });
+
+  it("reports diagnostic details for a settled closed-loop response", () => {
+    const diagnostics = inspectClosedLoopSettling({
+      samples: buildClosedLoopSamples(),
+      stepStartedAt: 1_300,
+      targetSetpoint: 24
+    });
+
+    expect(diagnostics.settled).toBe(true);
+    expect(diagnostics.reason).toBe("steady");
+    expect(diagnostics.maxTailError).toBeLessThanOrEqual(diagnostics.acceptableBand);
+  });
+
+  it("generates bounded PID candidates and improvement comparisons", () => {
+    const candidates = generatePidCandidates(
+      {
+        p: 1.2,
+        i: 0.35,
+        d: 0.08
+      },
+      0
+    );
+
+    expect(candidates).toHaveLength(2);
+    expect(candidates[0]?.p).not.toBe(1.2);
+    expect(candidates[0]?.i).toBe(0.35);
+    expect(isMeaningfulImprovement(10, 9.5)).toBe(true);
+    expect(isMeaningfulImprovement(10, 9.9)).toBe(false);
+  });
+
+  it("builds three optimization targets around the configured center", () => {
+    expect(
+      buildOptimizationTargets({
+        targetSetpoint: 24,
+        maxStepDelta: 6,
+        maxRounds: 4
+      })
+    ).toEqual([18, 24, 30]);
+  });
+
+  it("combines performance metrics from multiple test positions", () => {
+    const combined = combinePerformanceMetrics([
+      {
+        itae: 1,
+        overshoot: 0.2,
+        settlingTimeMs: 800,
+        steadyError: 0.5,
+        controlRipple: 0.1,
+        score: 2.4
+      },
+      {
+        itae: 2,
+        overshoot: 0.1,
+        settlingTimeMs: 1_000,
+        steadyError: 0.3,
+        controlRipple: 0.2,
+        score: 2.8
+      },
+      {
+        itae: 1.5,
+        overshoot: 0.3,
+        settlingTimeMs: 900,
+        steadyError: 0.4,
+        controlRipple: 0.15,
+        score: 2.6
+      }
+    ]);
+
+    expect(combined).toEqual({
+      itae: 1.5,
+      overshoot: 0.2,
+      settlingTimeMs: 900,
+      steadyError: 0.4,
+      controlRipple: 0.15,
+      score: 2.6
+    });
+  });
+
+  it("rejects unsafe optimization targets", () => {
+    const config: OptimizationConfig = {
+      targetSetpoint: 40,
+      maxStepDelta: 10,
+      maxRounds: 6
+    };
+
+    expect(validateOptimizationTarget(18, config)).toBe(
+      "当前目标值必须落在测试目标值的正负 10.000 范围内"
+    );
+  });
+});

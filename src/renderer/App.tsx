@@ -23,6 +23,7 @@ export const App = () => {
     control,
     openLoopDraft,
     identification,
+    optimization,
     parserStats,
     latestReportedPid,
     latestSample,
@@ -32,12 +33,16 @@ export const App = () => {
     bootstrap,
     refreshPorts,
     openTraceWindow,
+    openLogDirectory,
     setOpenLoopDraft,
     enterOpenLoop,
     applyOpenLoopOutput,
     stopOpenLoopOutput,
     restoreClosedLoop,
     runAutoIdentification,
+    setOptimizationField,
+    runClosedLoopOptimization,
+    stopClosedLoopOptimization,
     setConnectionField,
     openConnection,
     closeConnection,
@@ -79,6 +84,7 @@ export const App = () => {
           connection={connection}
           onRefreshPorts={refreshPorts}
           onOpenTraceWindow={openTraceWindow}
+          onOpenLogDirectory={openLogDirectory}
           onChangeField={setConnectionField}
           onOpen={openConnection}
           onClose={closeConnection}
@@ -97,12 +103,16 @@ export const App = () => {
           control={control}
           draftOutput={openLoopDraft}
           identification={identification}
+          optimization={optimization}
           onSetDraftOutput={setOpenLoopDraft}
+          onSetOptimizationField={setOptimizationField}
           onEnterOpenLoop={enterOpenLoop}
           onApplyOutput={applyOpenLoopOutput}
           onStopOutput={stopOpenLoopOutput}
           onRestoreClosedLoop={restoreClosedLoop}
           onRunAutoIdentification={runAutoIdentification}
+          onRunClosedLoopOptimization={runClosedLoopOptimization}
+          onStopClosedLoopOptimization={stopClosedLoopOptimization}
         />
 
         <PidEditor

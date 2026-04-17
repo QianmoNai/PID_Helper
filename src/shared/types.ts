@@ -77,6 +77,59 @@ export interface IdentificationSession {
   updatedAt?: number;
 }
 
+export type OptimizationStatus =
+  | "idle"
+  | "preparing"
+  | "baseline"
+  | "trial"
+  | "evaluating"
+  | "rolling_back"
+  | "success"
+  | "failed"
+  | "stopped";
+
+export interface PerformanceMetrics {
+  itae: number;
+  overshoot: number;
+  settlingTimeMs: number;
+  steadyError: number;
+  controlRipple: number;
+  score: number;
+}
+
+export interface OptimizationConfig {
+  targetSetpoint: number;
+  maxStepDelta: number;
+  maxRounds: number;
+}
+
+export interface OptimizationTrialResult {
+  pid: PidValues;
+  metrics: PerformanceMetrics;
+  accepted: boolean;
+  reason: string;
+}
+
+export interface OptimizationResult {
+  bestPid: PidValues;
+  baselinePid: PidValues;
+  baselineMetrics: PerformanceMetrics;
+  bestMetrics: PerformanceMetrics;
+  roundsCompleted: number;
+  acceptedTrials: number;
+}
+
+export interface OptimizationSession {
+  status: OptimizationStatus;
+  message: string;
+  config: OptimizationConfig;
+  baselineSetpoint?: number;
+  round: number;
+  result?: OptimizationResult;
+  latestTrial?: OptimizationTrialResult;
+  updatedAt?: number;
+}
+
 export interface SerialTraceEntry {
   id: string;
   direction: "rx" | "tx";
@@ -105,6 +158,13 @@ export interface PidWriteResult extends CommandWriteResult {}
 export interface StoredSettings {
   recentConnection?: PortConfig;
   lastAppliedPid?: PidValues;
+}
+
+export type LogLevel = "debug" | "info" | "warn" | "error";
+
+export interface LogStatus {
+  filePath: string;
+  directoryPath: string;
 }
 
 export interface PidSendState {
