@@ -29,7 +29,7 @@ npm run dev
 应用默认提供 `MOCK:REPLAY` 端口，用于在没有真实设备时回放内置样本并验证完整链路：
 
 1. 启动应用后选择 `Mock Replay Device`
-2. 点击“打开串口”观察 target / actual 实时曲线
+2. 点击“打开串口”观察 target / actual / input / error 实时曲线
 3. 修改 P、I、D 草稿值并点击“修改参数”
 4. Mock 设备会返回 `ACK;PID`，界面会更新为成功状态
 
@@ -40,9 +40,9 @@ npm run dev
 - 反馈帧与 ACK 帧都采用 `STX payload|checksum ETX` 结构
 - `STX` 为 `0x02`，`ETX` 为 `0x03`
 - 校验和为 `payload` 所有字符编码求和后按 `0xFF` 截断，再转两位十六进制大写
-- 反馈 payload 形如 `FB;T=30.000;A=29.125`
+- 反馈 payload 形如 `29.125,30.000,0.250,0.875,1.200,0.350,0.080`
 - ACK payload 形如 `ACK;PID`
-- PID 下发 payload 形如 `PID;P=1.200;I=0.350;D=0.080`
+- PID 下发 payload 形如 `P=1.200;I=0.350;D=0.080`
 - 当前发送成功语义依赖设备 ACK；超过 1500ms 未收到 ACK 判定为超时
 
 ## 本地持久化

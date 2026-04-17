@@ -318,6 +318,142 @@ button {
   margin-top: 18px;
 }
 
+.trace-shell {
+  min-height: 100vh;
+  padding: 12px;
+  background: #f4eee6;
+}
+
+.trace-toolbar-panel {
+  padding: 14px 16px;
+  border: 1px solid rgba(83, 60, 32, 0.12);
+  border-radius: 16px;
+  background: rgba(255, 250, 244, 0.96);
+  box-shadow: 0 8px 24px rgba(101, 71, 42, 0.08);
+}
+
+.trace-toolbar-main {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.trace-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #2f2418;
+}
+
+.trace-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.88rem;
+  color: #6d5f52;
+}
+
+.trace-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.trace-inline-stat,
+.trace-size {
+  color: #6d5f52;
+  font-size: 0.84rem;
+  white-space: nowrap;
+}
+
+.trace-panel {
+  margin-top: 10px;
+  border-radius: 16px;
+  border: 1px solid rgba(83, 60, 32, 0.12);
+  background: rgba(255, 250, 244, 0.96);
+  box-shadow: 0 8px 24px rgba(101, 71, 42, 0.08);
+}
+
+.trace-list {
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+  padding: 10px;
+}
+
+.trace-empty {
+  display: grid;
+  place-items: center;
+  min-height: 360px;
+  text-align: center;
+  color: #6d5f52;
+}
+
+.trace-entry {
+  padding: 12px;
+  border-radius: 12px;
+  background: #fffdf9;
+  border: 1px solid rgba(83, 60, 32, 0.08);
+}
+
+.trace-entry + .trace-entry {
+  margin-top: 8px;
+}
+
+.trace-entry-header,
+.trace-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.trace-entry-header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.trace-chip {
+  padding: 4px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.trace-rx {
+  background: rgba(47, 127, 109, 0.14);
+  color: #16584a;
+}
+
+.trace-tx {
+  background: rgba(198, 108, 55, 0.16);
+  color: #9a4e21;
+}
+
+.trace-block {
+  margin: 0;
+  min-height: 0;
+  padding: 10px;
+  border-radius: 10px;
+  background: #251c15;
+  color: #f6efe5;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  line-height: 1.4;
+  font-size: 0.84rem;
+}
+
+.trace-block + .trace-block {
+  margin-top: 8px;
+}
+
+.trace-hex {
+  color: #f0c887;
+}
+
 .send-pill {
   padding: 8px 12px;
   border-radius: 999px;
@@ -374,5 +510,19 @@ button {
   .field-grid,
   .chart-summary {
     grid-template-columns: 1fr;
+  }
+
+  .trace-shell {
+    padding: 12px;
+  }
+
+  .trace-toolbar-main {
+    display: grid;
+  }
+}
+
+@media (max-width: 960px) {
+  .trace-toolbar-main {
+    display: grid;
   }
 }

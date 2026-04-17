@@ -20,7 +20,9 @@ export const RealtimeChart = ({
   const chartData = samples.map((sample) => ({
     time: formatTime(sample.receivedAt),
     target: sample.target,
-    actual: sample.actual
+    actual: sample.actual,
+    input: sample.input,
+    error: sample.error
   }));
 
   return (
@@ -28,7 +30,7 @@ export const RealtimeChart = ({
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Realtime Control Plotting</p>
-          <h2>目标值 / 实际值</h2>
+          <h2>目标值 / 实际值 / 输入 / 误差</h2>
         </div>
         <div className="meta-stack">
           <span>最新采样 {formatTime(latestSample?.receivedAt)}</span>
@@ -78,6 +80,22 @@ export const RealtimeChart = ({
                 dot={false}
                 isAnimationActive={false}
               />
+              <Line
+                type="monotone"
+                dataKey="input"
+                stroke="#3a6ea5"
+                strokeWidth={2}
+                dot={false}
+                isAnimationActive={false}
+              />
+              <Line
+                type="monotone"
+                dataKey="error"
+                stroke="#b07d2f"
+                strokeWidth={2}
+                dot={false}
+                isAnimationActive={false}
+              />
             </LineChart>
           </ResponsiveContainer>
         ) : (
@@ -89,7 +107,7 @@ export const RealtimeChart = ({
       </div>
 
       <p className="inline-hint">
-        图表显示双曲线与最新采样时间；异常帧仅计数，不会映射为 target / actual。
+        图表显示 target、actual、input、error 四条曲线；异常帧仅计数，不会映射为可视化数据。
       </p>
     </section>
   );

@@ -8,7 +8,7 @@ describe("FeedbackProtocolParser", () => {
     const receivedAt = 1_710_000_000_000;
 
     const result = parser.push(
-      buildProtocolFrame("FB;T=12.500;A=11.750"),
+      buildProtocolFrame("11.750,12.500,0.375,0.750,1.200,0.350,0.080"),
       receivedAt
     );
 
@@ -16,6 +16,8 @@ describe("FeedbackProtocolParser", () => {
       {
         target: 12.5,
         actual: 11.75,
+        input: 0.375,
+        error: 0.75,
         receivedAt
       }
     ]);
@@ -27,8 +29,8 @@ describe("FeedbackProtocolParser", () => {
   it("keeps back-to-back frames aligned in a continuous byte stream", () => {
     const parser = new FeedbackProtocolParser();
     const stream = Buffer.concat([
-      buildProtocolFrame("FB;T=10.000;A=9.500"),
-      buildProtocolFrame("FB;T=11.000;A=10.250")
+      buildProtocolFrame("9.500,10.000,0.250,0.500,1.000,0.200,0.050"),
+      buildProtocolFrame("10.250,11.000,0.320,0.750,1.050,0.210,0.055")
     ]);
 
     parser.push(stream.subarray(0, 7), 10);
@@ -38,11 +40,15 @@ describe("FeedbackProtocolParser", () => {
       {
         target: 10,
         actual: 9.5,
+        input: 0.25,
+        error: 0.5,
         receivedAt: 20
       },
       {
         target: 11,
         actual: 10.25,
+        input: 0.32,
+        error: 0.75,
         receivedAt: 20
       }
     ]);
@@ -53,7 +59,7 @@ describe("FeedbackProtocolParser", () => {
   it("counts malformed frames and discarded leading bytes without emitting samples", () => {
     const parser = new FeedbackProtocolParser();
     const invalidFrame = Buffer.from(
-      [0x02, ...Buffer.from("FB;T=1.000;A=2.000|00", "utf8"), 0x03]
+      [0x02, ...Buffer.from("2.000,1.000,0.125,-1.000,0.800,0.100,0.020|00", "utf8"), 0x03]
     );
 
     const result = parser.push(Buffer.concat([Buffer.from("noise"), invalidFrame]), 30);
@@ -67,11 +73,25 @@ describe("FeedbackProtocolParser", () => {
   it("marks incomplete data as a truncated frame when flushed", () => {
     const parser = new FeedbackProtocolParser();
 
-    parser.push(Buffer.from([0x02, ...Buffer.from("FB;T=8.000;A=7.500", "utf8")]), 40);
+    parser.push(
+      Buffer.from([0x02, ...Buffer.from("7.500,8.000,0.180,0.500,0.900,0.120,0.030", "utf8")]),
+      40
+    );
     const stats = parser.flushIncomplete();
 
     expect(stats.truncatedFrames).toBe(1);
     expect(stats.anomalyCount).toBe(1);
     expect(stats.validFrames).toBe(0);
+  });
+
+  it("rejects feedback payloads with the wrong field count", () => {
+    const parser = new FeedbackProtocolParser();
+
+    const result = parser.push(buildProtocolFrame("11.750,12.500,0.375,0.750,1.200,0.350"), 50);
+
+    expect(result.samples).toEqual([]);
+    expect(result.acknowledgements).toEqual([]);
+    expect(result.stats.anomalyCount).toBe(1);
+    expect(result.stats.validFrames).toBe(0);
   });
 });

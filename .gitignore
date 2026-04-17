@@ -1,9 +1,13 @@
 node_modules/
 out/
 release/
+release_verify*/
 
 coverage/
 dist/
+
+/index.html
+/index-*.js
 
 *.log
 npm-debug.log*

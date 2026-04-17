@@ -28,10 +28,15 @@ describe("SerialService", () => {
   it("replays mock samples through the parser for end-to-end validation", async () => {
     const settingsPath = await createTempSettingsPath();
     const service = new SerialService(new SettingsRepository(settingsPath));
-    const samples: Array<{ target: number; actual: number }> = [];
+    const samples: Array<{ target: number; actual: number; input: number; error: number }> = [];
 
     service.on("sample", (sample) => {
-      samples.push({ target: sample.target, actual: sample.actual });
+      samples.push({
+        target: sample.target,
+        actual: sample.actual,
+        input: sample.input,
+        error: sample.error
+      });
     });
 
     const snapshot = await service.openConnection(mockConfig);
@@ -39,6 +44,8 @@ describe("SerialService", () => {
 
     expect(snapshot.state).toBe("connected");
     expect(samples.length).toBeGreaterThan(0);
+    expect(samples[0]?.input).toBeTypeOf("number");
+    expect(samples[0]?.error).toBeTypeOf("number");
 
     await service.closeConnection();
     await cleanupSettingsDir(settingsPath);

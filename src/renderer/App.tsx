@@ -1,11 +1,18 @@
 import { useEffect } from "react";
 import { ConnectionPanel } from "@renderer/components/ConnectionPanel";
+import { DataStreamWindow } from "@renderer/components/DataStreamWindow";
 import { PidEditor } from "@renderer/components/PidEditor";
 import { RealtimeChart } from "@renderer/components/RealtimeChart";
 import { StatusBanner } from "@renderer/components/StatusBanner";
 import { selectPidDirty, useSessionStore } from "@renderer/state/session-store";
 
 export const App = () => {
+  const view = new URLSearchParams(window.location.search).get("view");
+
+  if (view === "trace") {
+    return <DataStreamWindow />;
+  }
+
   const {
     bootstrapped,
     bootstrapError,
@@ -19,6 +26,7 @@ export const App = () => {
     statusHint,
     bootstrap,
     refreshPorts,
+    openTraceWindow,
     setConnectionField,
     openConnection,
     closeConnection,
@@ -58,6 +66,7 @@ export const App = () => {
           config={connectionConfig}
           connection={connection}
           onRefreshPorts={refreshPorts}
+          onOpenTraceWindow={openTraceWindow}
           onChangeField={setConnectionField}
           onOpen={openConnection}
           onClose={closeConnection}

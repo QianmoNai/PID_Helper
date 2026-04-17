@@ -6,6 +6,7 @@ import type {
   PidValues,
   PidWriteResult,
   PortConfig,
+  SerialTraceEntry,
   SerialPortOption,
   StoredSettings
 } from "@shared/types";
@@ -30,13 +31,17 @@ const api = {
   reconnect: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:reconnect"),
   getConnectionSnapshot: (): Promise<ConnectionSnapshot> =>
     ipcRenderer.invoke("serial:getSnapshot"),
+  getTraceHistory: (): Promise<SerialTraceEntry[]> => ipcRenderer.invoke("serial:getTraceHistory"),
   writePid: (pid: PidValues): Promise<PidWriteResult> => ipcRenderer.invoke("serial:writePid", pid),
+  openTraceWindow: (): Promise<boolean> => ipcRenderer.invoke("trace:openWindow"),
   onConnection: (listener: (payload: ConnectionSnapshot) => void): (() => void) =>
     wrapSubscription("serial:connection", listener),
   onSample: (listener: (payload: ParsedSample) => void): (() => void) =>
     wrapSubscription("serial:sample", listener),
   onParserStats: (listener: (payload: ParserStats) => void): (() => void) =>
-    wrapSubscription("serial:parserStats", listener)
+    wrapSubscription("serial:parserStats", listener),
+  onTrace: (listener: (payload: SerialTraceEntry) => void): (() => void) =>
+    wrapSubscription("serial:trace", listener)
 };
 
 contextBridge.exposeInMainWorld("pidApi", api);

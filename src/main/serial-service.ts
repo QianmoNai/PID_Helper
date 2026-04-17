@@ -7,6 +7,7 @@ import type {
   PidValues,
   PidWriteResult,
   PortConfig,
+  SerialTraceEntry,
   SerialPortOption,
   StoredSettings
 } from "@shared/types";
@@ -21,6 +22,7 @@ type ServiceEvents = {
   connection: (snapshot: ConnectionSnapshot) => void;
   sample: (sample: ParsedSample) => void;
   parserStats: (stats: ParserStats) => void;
+  trace: (entry: SerialTraceEntry) => void;
 };
 
 type EventKey = keyof ServiceEvents;
@@ -31,6 +33,35 @@ interface PortSession {
   write(data: Buffer): Promise<void>;
   isOpen(): boolean;
 }
+
+const TRACE_HISTORY_LIMIT = 500;
+
+const formatTraceText = (buffer: Buffer): string =>
+  Array.from(buffer)
+    .map((byte) => {
+      if (byte === 0x02) {
+        return "<STX>";
+      }
+      if (byte === 0x03) {
+        return "<ETX>";
+      }
+      if (byte === 0x0d) {
+        return "<CR>";
+      }
+      if (byte === 0x0a) {
+        return "<LF>";
+      }
+      if (byte >= 0x20 && byte <= 0x7e) {
+        return String.fromCharCode(byte);
+      }
+      return `\\x${byte.toString(16).toUpperCase().padStart(2, "0")}`;
+    })
+    .join("");
+
+const formatTraceHex = (buffer: Buffer): string =>
+  Array.from(buffer)
+    .map((byte) => byte.toString(16).toUpperCase().padStart(2, "0"))
+    .join(" ");
 
 class MockPortSession implements PortSession {
   private readonly interval: NodeJS.Timeout;
@@ -47,14 +78,21 @@ class MockPortSession implements PortSession {
       }
       const sample = mockReplayRecording[this.cursor % mockReplayRecording.length];
       this.cursor += 1;
+      const error = sample.target - sample.actual;
+      const input = sample.target * 0.35 + error * 1.8 + Math.sin(this.cursor / 8) * 0.4;
       const frame = buildProtocolFrame(
-        `FB;T=${sample.target.toFixed(3)};A=${sample.actual.toFixed(3)}`
+        [
+          sample.actual.toFixed(3),
+          sample.target.toFixed(3),
+          input.toFixed(3),
+          error.toFixed(3),
+          "0.000",
+          "0.000",
+          "0.000"
+        ].join(",")
       );
 
-      // Split frames into smaller chunks to mimic real serial fragmentation.
-      const cutPoint = Math.min(frame.length - 1, 4 + (this.cursor % 5));
-      this.onData(frame.subarray(0, cutPoint));
-      this.onData(frame.subarray(cutPoint));
+      this.onData(frame);
     }, 120);
   }
 
@@ -81,6 +119,8 @@ class MockPortSession implements PortSession {
 
 export class SerialService extends EventEmitter {
   private readonly parser = new FeedbackProtocolParser();
+  private traceCursor = 0;
+  private traceHistory: SerialTraceEntry[] = [];
   private activeSession?: PortSession;
   private snapshot: ConnectionSnapshot = {
     state: "disconnected",
@@ -114,6 +154,10 @@ export class SerialService extends EventEmitter {
 
   getConnectionSnapshot(): ConnectionSnapshot {
     return { ...this.snapshot };
+  }
+
+  getTraceHistory(): SerialTraceEntry[] {
+    return this.traceHistory.map((entry) => ({ ...entry }));
   }
 
   async listPorts(): Promise<SerialPortOption[]> {
@@ -218,6 +262,7 @@ export class SerialService extends EventEmitter {
 
     const session = this.activeSession;
     const payload = formatPidCommand(pid);
+    this.recordTrace("tx", payload, "TX 命令");
 
     return new Promise<PidWriteResult>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -318,6 +363,7 @@ export class SerialService extends EventEmitter {
   }
 
   private handleData(chunk: Buffer): void {
+    this.recordTrace("rx", chunk, "RX 分片");
     const result = this.parser.push(chunk);
     for (const sample of result.samples) {
       this.emit("sample", sample);
@@ -347,5 +393,21 @@ export class SerialService extends EventEmitter {
   private emitConnection(snapshot: ConnectionSnapshot): void {
     this.snapshot = snapshot;
     this.emit("connection", { ...snapshot });
+  }
+
+  private recordTrace(direction: "rx" | "tx", buffer: Buffer, label: string): void {
+    const entry: SerialTraceEntry = {
+      id: `trace-${Date.now()}-${this.traceCursor}`,
+      direction,
+      label,
+      text: formatTraceText(buffer),
+      hex: formatTraceHex(buffer),
+      byteLength: buffer.length,
+      recordedAt: Date.now()
+    };
+
+    this.traceCursor += 1;
+    this.traceHistory = [...this.traceHistory, entry].slice(-TRACE_HISTORY_LIMIT);
+    this.emit("trace", entry);
   }
 }

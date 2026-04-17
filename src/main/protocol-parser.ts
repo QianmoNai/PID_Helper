@@ -17,27 +17,22 @@ const createInitialStats = (): ParserStats => ({
 });
 
 const parseFeedbackPayload = (payload: string): FeedbackFrameData | null => {
-  const parts = payload.split(";");
-  if (parts[0] !== "FB") {
+  const parts = payload.split(",").map((entry) => entry.trim());
+  if (parts.length !== 7) {
     return null;
   }
 
-  const targetPart = parts.find((entry) => entry.startsWith("T="));
-  const actualPart = parts.find((entry) => entry.startsWith("A="));
-  if (!targetPart || !actualPart) {
-    return null;
-  }
-
-  const target = Number(targetPart.slice(2));
-  const actual = Number(actualPart.slice(2));
-  if (!Number.isFinite(target) || !Number.isFinite(actual)) {
+  const [nowpoint, setpoint, input, error, p, i, d] = parts.map(Number);
+  if ([nowpoint, setpoint, input, error, p, i, d].some((value) => !Number.isFinite(value))) {
     return null;
   }
 
   return {
     kind: "feedback",
-    target,
-    actual
+    target: setpoint,
+    actual: nowpoint,
+    input,
+    error
   };
 };
 
@@ -110,6 +105,8 @@ export class FeedbackProtocolParser {
         samples.push({
           target: feedback.target,
           actual: feedback.actual,
+          input: feedback.input,
+          error: feedback.error,
           receivedAt
         });
         continue;

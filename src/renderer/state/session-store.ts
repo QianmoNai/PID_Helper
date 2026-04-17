@@ -62,6 +62,7 @@ interface SessionStore {
   statusHint: string;
   bootstrap(): Promise<void>;
   refreshPorts(): Promise<void>;
+  openTraceWindow(): Promise<void>;
   setConnectionField<K extends keyof PortConfig>(field: K, value: PortConfig[K]): void;
   openConnection(): Promise<void>;
   closeConnection(): Promise<void>;
@@ -169,6 +170,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   async refreshPorts() {
     const ports = await window.pidApi.listPorts();
     set({ ports });
+  },
+
+  async openTraceWindow() {
+    await window.pidApi.openTraceWindow();
   },
 
   setConnectionField(field, value) {

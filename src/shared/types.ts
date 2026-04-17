@@ -29,6 +29,8 @@ export interface PidValues {
 export interface ParsedSample {
   target: number;
   actual: number;
+  input: number;
+  error: number;
   receivedAt: number;
 }
 
@@ -37,6 +39,16 @@ export interface ParserStats {
   anomalyCount: number;
   truncatedFrames: number;
   discardedBytes: number;
+}
+
+export interface SerialTraceEntry {
+  id: string;
+  direction: "rx" | "tx";
+  label: string;
+  text: string;
+  hex: string;
+  byteLength: number;
+  recordedAt: number;
 }
 
 export interface ConnectionSnapshot {
@@ -78,6 +90,8 @@ export interface FeedbackFrameData {
   kind: "feedback";
   target: number;
   actual: number;
+  input: number;
+  error: number;
 }
 
 export interface AckFrameData {
