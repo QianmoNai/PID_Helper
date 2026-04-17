@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { ConnectionPanel } from "@renderer/components/ConnectionPanel";
 import { DataStreamWindow } from "@renderer/components/DataStreamWindow";
+import { IdentificationPrepPanel } from "@renderer/components/IdentificationPrepPanel";
 import { PidEditor } from "@renderer/components/PidEditor";
 import { RealtimeChart } from "@renderer/components/RealtimeChart";
 import { StatusBanner } from "@renderer/components/StatusBanner";
@@ -19,7 +20,11 @@ export const App = () => {
     ports,
     connectionConfig,
     connection,
+    control,
+    openLoopDraft,
+    identification,
     parserStats,
+    latestReportedPid,
     latestSample,
     displayedSamples,
     pidSession,
@@ -27,12 +32,19 @@ export const App = () => {
     bootstrap,
     refreshPorts,
     openTraceWindow,
+    setOpenLoopDraft,
+    enterOpenLoop,
+    applyOpenLoopOutput,
+    stopOpenLoopOutput,
+    restoreClosedLoop,
+    runAutoIdentification,
     setConnectionField,
     openConnection,
     closeConnection,
     reconnect,
     setDraftField,
     restoreApplied,
+    readLatestReportedPid,
     sendDraft
   } = useSessionStore();
 
@@ -80,12 +92,27 @@ export const App = () => {
           latestSample={latestSample}
         />
 
+        <IdentificationPrepPanel
+          connected={connection.writable}
+          control={control}
+          draftOutput={openLoopDraft}
+          identification={identification}
+          onSetDraftOutput={setOpenLoopDraft}
+          onEnterOpenLoop={enterOpenLoop}
+          onApplyOutput={applyOpenLoopOutput}
+          onStopOutput={stopOpenLoopOutput}
+          onRestoreClosedLoop={restoreClosedLoop}
+          onRunAutoIdentification={runAutoIdentification}
+        />
+
         <PidEditor
           session={pidSession}
           connected={connection.writable}
           dirty={dirty}
+          latestReportedPid={latestReportedPid}
           onSetDraft={setDraftField}
           onRestore={restoreApplied}
+          onReadReported={readLatestReportedPid}
           onSend={sendDraft}
         />
       </div>

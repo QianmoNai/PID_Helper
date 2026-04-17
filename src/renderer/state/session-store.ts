@@ -4,14 +4,22 @@ import { MOCK_PORT_PATH } from "@shared/constants";
 import {
   createPidSessionState,
   createSendingState,
+  replaceDraftPid,
   restoreAppliedPid,
   sendDraftPid as resolveDraftSend,
   updateDraftPid
 } from "@shared/pid-session";
+import {
+  detectStepSteadyState,
+  estimatePidFromStepResponse
+} from "@shared/pid-identification";
 import type {
   ConnectionSnapshot,
+  ControlSnapshot,
+  IdentificationSession,
   ParsedSample,
   ParserStats,
+  PidValues,
   PidSessionState,
   PortConfig,
   SerialPortOption
@@ -43,6 +51,26 @@ const defaultConnection: ConnectionSnapshot = {
   writable: false
 };
 
+const defaultControl: ControlSnapshot = {
+  mode: "closed",
+  output: 0,
+  message: "闭环模式待命"
+};
+
+const defaultIdentification: IdentificationSession = {
+  status: "idle",
+  message: "等待执行自动辨识"
+};
+
+const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+
+const AUTO_IDENTIFICATION_ZERO_OUTPUT_SETTLE_MS = 450;
+const AUTO_IDENTIFICATION_POLL_MS = 240;
+const AUTO_IDENTIFICATION_MAX_WAIT_MS = 10_000;
+
 let subscriptionsRegistered = false;
 let renderLoopStarted = false;
 
@@ -55,7 +83,11 @@ interface SessionStore {
   ports: SerialPortOption[];
   connectionConfig: PortConfig;
   connection: ConnectionSnapshot;
+  control: ControlSnapshot;
+  openLoopDraft: number;
+  identification: IdentificationSession;
   parserStats: ParserStats;
+  latestReportedPid?: PidValues;
   latestSample?: ParsedSample;
   displayedSamples: ParsedSample[];
   pidSession: PidSessionState;
@@ -63,12 +95,19 @@ interface SessionStore {
   bootstrap(): Promise<void>;
   refreshPorts(): Promise<void>;
   openTraceWindow(): Promise<void>;
+  setOpenLoopDraft(value: number): void;
+  enterOpenLoop(): Promise<void>;
+  applyOpenLoopOutput(): Promise<void>;
+  stopOpenLoopOutput(): Promise<void>;
+  restoreClosedLoop(): Promise<void>;
+  runAutoIdentification(): Promise<void>;
   setConnectionField<K extends keyof PortConfig>(field: K, value: PortConfig[K]): void;
   openConnection(): Promise<void>;
   closeConnection(): Promise<void>;
   reconnect(): Promise<void>;
   setDraftField(field: "p" | "i" | "d", value: number): void;
   restoreApplied(): void;
+  readLatestReportedPid(): void;
   sendDraft(): Promise<void>;
 }
 
@@ -78,7 +117,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   ports: [],
   connectionConfig: defaultConnectionConfig,
   connection: defaultConnection,
+  control: defaultControl,
+  openLoopDraft: 0.15,
+  identification: defaultIdentification,
   parserStats: defaultParserStats,
+  latestReportedPid: undefined,
   latestSample: undefined,
   displayedSamples: [],
   pidSession: createPidSessionState(),
@@ -93,10 +136,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         throw new Error("预加载桥接未注入，无法访问本地串口 API");
       }
 
-      const [settings, ports, connection] = await Promise.all([
+      const [settings, ports, connection, control] = await Promise.all([
         window.pidApi.getSettings(),
         window.pidApi.listPorts(),
-        window.pidApi.getConnectionSnapshot()
+        window.pidApi.getConnectionSnapshot(),
+        window.pidApi.getControlSnapshot()
       ]);
 
       const nextConnectionConfig = settings.recentConnection ?? defaultConnectionConfig;
@@ -106,6 +150,9 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         bootstrapError: undefined,
         ports,
         connection,
+        control,
+        openLoopDraft: control.output || 0.15,
+        identification: defaultIdentification,
         connectionConfig: nextConnectionConfig,
         pidSession: nextPidSession
       });
@@ -121,15 +168,26 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         if (snapshot.state === "disconnected") {
           rollingBuffer.clear();
           set({
+            latestReportedPid: undefined,
             displayedSamples: [],
             latestSample: undefined
           });
         }
       });
 
+      const unsubscribeControl = window.pidApi.onControl((snapshot) => {
+        set({
+          control: snapshot,
+          statusHint: snapshot.message
+        });
+      });
+
       const unsubscribeSample = window.pidApi.onSample((sample) => {
         rollingBuffer.append(sample);
         set({
+          latestReportedPid: sample.reportedPid
+            ? { ...sample.reportedPid }
+            : get().latestReportedPid,
           latestSample: sample
         });
       });
@@ -154,6 +212,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
       window.addEventListener("beforeunload", () => {
         unsubscribeConnection();
+        unsubscribeControl();
         unsubscribeSample();
         unsubscribeStats();
         subscriptionsRegistered = false;
@@ -174,6 +233,218 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
   async openTraceWindow() {
     await window.pidApi.openTraceWindow();
+  },
+
+  setOpenLoopDraft(value) {
+    set({
+      openLoopDraft: Number.isFinite(value) ? Math.min(1, Math.max(0, value)) : 0
+    });
+  },
+
+  async enterOpenLoop() {
+    try {
+      const result = await window.pidApi.setControlMode("open");
+      set({
+        statusHint: result.message
+      });
+    } catch (error) {
+      set({
+        statusHint: error instanceof Error ? error.message : "进入开环模式失败"
+      });
+    }
+  },
+
+  async applyOpenLoopOutput() {
+    try {
+      const result = await window.pidApi.setOpenLoopOutput(get().openLoopDraft);
+      set({
+        statusHint: result.message
+      });
+    } catch (error) {
+      set({
+        statusHint: error instanceof Error ? error.message : "固定输出设置失败"
+      });
+    }
+  },
+
+  async stopOpenLoopOutput() {
+    try {
+      const result = await window.pidApi.setOpenLoopOutput(0);
+      set({
+        statusHint: result.message
+      });
+    } catch (error) {
+      set({
+        statusHint: error instanceof Error ? error.message : "停止固定输出失败"
+      });
+    }
+  },
+
+  async restoreClosedLoop() {
+    try {
+      const result = await window.pidApi.setControlMode("closed");
+      set({
+        statusHint: result.message
+      });
+    } catch (error) {
+      set({
+        statusHint: error instanceof Error ? error.message : "恢复闭环模式失败"
+      });
+    }
+  },
+
+  async runAutoIdentification() {
+    const state = get();
+    if (!state.connection.writable) {
+      set({
+        identification: {
+          status: "failed",
+          message: "串口未连接，无法执行自动辨识",
+          updatedAt: Date.now()
+        },
+        statusHint: "串口未连接，无法执行自动辨识"
+      });
+      return;
+    }
+
+    const targetOutput = Math.min(0.45, Math.max(0.12, state.openLoopDraft || 0.2));
+    set({
+      identification: {
+        status: "preparing",
+        message: "正在切换开环模式并准备阶跃测试...",
+        updatedAt: Date.now()
+      },
+      statusHint: "正在切换开环模式并准备阶跃测试..."
+    });
+
+    try {
+      await window.pidApi.setControlMode("open");
+      await window.pidApi.setOpenLoopOutput(0);
+      await sleep(AUTO_IDENTIFICATION_ZERO_OUTPUT_SETTLE_MS);
+
+      set({
+        identification: {
+          status: "running",
+          message: `正在执行阶跃测试，固定输出 ${targetOutput.toFixed(3)}...`,
+          updatedAt: Date.now()
+        },
+        statusHint: `正在执行阶跃测试，固定输出 ${targetOutput.toFixed(3)}...`
+      });
+
+      const stepStartedAt = Date.now();
+      await window.pidApi.setOpenLoopOutput(targetOutput);
+      const captureStartedAt = Date.now();
+      let samples = rollingBuffer
+        .snapshot()
+        .filter(
+          (sample) =>
+            sample.receivedAt >= stepStartedAt - 500 && sample.receivedAt <= Date.now()
+        );
+
+      while (true) {
+        await sleep(AUTO_IDENTIFICATION_POLL_MS);
+        samples = rollingBuffer
+          .snapshot()
+          .filter(
+            (sample) =>
+              sample.receivedAt >= stepStartedAt - 500 && sample.receivedAt <= Date.now()
+          );
+
+        const steadyState = detectStepSteadyState({
+          samples,
+          stepStartedAt
+        });
+
+        if (steadyState.steady) {
+          break;
+        }
+
+        if (Date.now() - captureStartedAt >= AUTO_IDENTIFICATION_MAX_WAIT_MS) {
+          throw new Error("阶跃响应在限定时间内未进入基本稳态，请检查输出幅值或反馈周期");
+        }
+
+        const waitMessage = `正在等待响应进入基本稳态，已采样 ${(
+          steadyState.elapsedMs / 1000
+        ).toFixed(1)}s...`;
+        set({
+          identification: {
+            status: "running",
+            message: waitMessage,
+            updatedAt: Date.now()
+          },
+          statusHint: waitMessage
+        });
+      }
+
+      set({
+        identification: {
+          status: "analyzing",
+          message: "正在分析响应曲线并计算 PID 初值...",
+          updatedAt: Date.now()
+        },
+        statusHint: "正在分析响应曲线并计算 PID 初值..."
+      });
+
+      const result = estimatePidFromStepResponse({
+        samples,
+        stepStartedAt,
+        stepOutput: targetOutput
+      });
+
+      set((current) => ({
+        pidSession: replaceDraftPid(
+          current.pidSession,
+          result.recommendedPid,
+          "自动辨识已生成草稿 PID 初值"
+        ),
+        identification: {
+          status: "success",
+          message: "自动辨识完成，已将建议值写入草稿区",
+          result,
+          updatedAt: Date.now()
+        },
+        statusHint: "自动辨识完成，已将建议值写入草稿区"
+      }));
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "自动辨识失败，请检查反馈和测试输出";
+      set({
+        identification: {
+          status: "failed",
+          message,
+          updatedAt: Date.now()
+        },
+        statusHint: message
+      });
+    } finally {
+      try {
+        await window.pidApi.setOpenLoopOutput(0);
+      } catch {
+        // ignore cleanup failures here; the mode reset below is the main safeguard
+      }
+
+      try {
+        await window.pidApi.setControlMode("closed");
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "自动辨识结束后恢复闭环失败";
+        set({
+          statusHint: message,
+          identification:
+            get().identification.status === "success"
+              ? {
+                  ...get().identification,
+                  message: `${get().identification.message}，但恢复闭环失败`,
+                  updatedAt: Date.now()
+                }
+              : {
+                  status: "failed",
+                  message,
+                  updatedAt: Date.now()
+                }
+        });
+      }
+    }
   },
 
   setConnectionField(field, value) {
@@ -212,6 +483,25 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   restoreApplied() {
     set((state) => ({
       pidSession: restoreAppliedPid(state.pidSession)
+    }));
+  },
+
+  readLatestReportedPid() {
+    const latestReportedPid = get().latestReportedPid;
+    if (!latestReportedPid) {
+      set({
+        statusHint: "尚未从串口反馈中读取到 PID 值"
+      });
+      return;
+    }
+
+    set((state) => ({
+      pidSession: replaceDraftPid(
+        state.pidSession,
+        latestReportedPid,
+        "已读取最近串口反馈 PID"
+      ),
+      statusHint: "已将最近串口反馈 PID 写入草稿区"
     }));
   },
 

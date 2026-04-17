@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  CommandWriteResult,
   ConnectionSnapshot,
+  ControlMode,
+  ControlSnapshot,
   ParsedSample,
   ParserStats,
   PidValues,
@@ -31,11 +34,19 @@ const api = {
   reconnect: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:reconnect"),
   getConnectionSnapshot: (): Promise<ConnectionSnapshot> =>
     ipcRenderer.invoke("serial:getSnapshot"),
+  getControlSnapshot: (): Promise<ControlSnapshot> =>
+    ipcRenderer.invoke("serial:getControlSnapshot"),
   getTraceHistory: (): Promise<SerialTraceEntry[]> => ipcRenderer.invoke("serial:getTraceHistory"),
   writePid: (pid: PidValues): Promise<PidWriteResult> => ipcRenderer.invoke("serial:writePid", pid),
+  setControlMode: (mode: ControlMode): Promise<CommandWriteResult> =>
+    ipcRenderer.invoke("serial:setControlMode", mode),
+  setOpenLoopOutput: (value: number): Promise<CommandWriteResult> =>
+    ipcRenderer.invoke("serial:setOpenLoopOutput", value),
   openTraceWindow: (): Promise<boolean> => ipcRenderer.invoke("trace:openWindow"),
   onConnection: (listener: (payload: ConnectionSnapshot) => void): (() => void) =>
     wrapSubscription("serial:connection", listener),
+  onControl: (listener: (payload: ControlSnapshot) => void): (() => void) =>
+    wrapSubscription("serial:control", listener),
   onSample: (listener: (payload: ParsedSample) => void): (() => void) =>
     wrapSubscription("serial:sample", listener),
   onParserStats: (listener: (payload: ParserStats) => void): (() => void) =>

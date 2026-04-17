@@ -51,6 +51,19 @@ export const updateDraftPid = (
   }
 });
 
+export const replaceDraftPid = (
+  state: PidSessionState,
+  nextDraft: PidValues,
+  message = "草稿已更新"
+): PidSessionState => ({
+  ...state,
+  draftPid: { ...nextDraft },
+  sendState: {
+    status: "idle",
+    message
+  }
+});
+
 export const restoreAppliedPid = (state: PidSessionState): PidSessionState => ({
   ...state,
   draftPid: { ...state.appliedPid },

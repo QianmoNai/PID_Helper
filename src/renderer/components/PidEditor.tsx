@@ -4,8 +4,10 @@ interface PidEditorProps {
   session: PidSessionState;
   connected: boolean;
   dirty: boolean;
+  latestReportedPid?: PidValues;
   onSetDraft(field: keyof PidValues, value: number): void;
   onRestore(): void;
+  onReadReported(): void;
   onSend(): Promise<void>;
 }
 
@@ -23,8 +25,10 @@ export const PidEditor = ({
   session,
   connected,
   dirty,
+  latestReportedPid,
   onSetDraft,
   onRestore,
+  onReadReported,
   onSend
 }: PidEditorProps) => (
   <section className="panel pid-panel">
@@ -86,9 +90,21 @@ export const PidEditor = ({
           ? "编辑不会自动写串口，只有点击“修改参数”才会发送。"
           : "当前不可写，发送按钮会保持禁用。"}
       </span>
+      <span>
+        {latestReportedPid
+          ? `最近反馈 P=${latestReportedPid.p.toFixed(3)} I=${latestReportedPid.i.toFixed(3)} D=${latestReportedPid.d.toFixed(3)}`
+          : "尚未从反馈帧中读到 PID 值。"}
+      </span>
     </div>
 
     <div className="button-row">
+      <button
+        className="ghost-button"
+        onClick={onReadReported}
+        disabled={!latestReportedPid || session.sendState.status === "sending"}
+      >
+        读取最近反馈值
+      </button>
       <button
         className="secondary-button"
         onClick={onRestore}

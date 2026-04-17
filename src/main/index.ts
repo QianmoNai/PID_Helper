@@ -2,7 +2,7 @@ import { app, BrowserWindow, ipcMain } from "electron";
 import { join } from "node:path";
 import { SerialService } from "@main/serial-service";
 import { SettingsRepository } from "@main/settings-repository";
-import type { PidValues, PortConfig } from "@shared/types";
+import type { ControlMode, PidValues, PortConfig } from "@shared/types";
 
 let mainWindow: BrowserWindow | undefined;
 let traceWindow: BrowserWindow | undefined;
@@ -50,6 +50,9 @@ const sendToWindow = (
 const forwardEventsToRenderer = (): void => {
   serialService.on("connection", (snapshot) => {
     sendToWindow(mainWindow, "serial:connection", snapshot);
+  });
+  serialService.on("control", (snapshot) => {
+    sendToWindow(mainWindow, "serial:control", snapshot);
   });
   serialService.on("sample", (sample) => {
     sendToWindow(mainWindow, "serial:sample", sample);
@@ -118,6 +121,7 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("settings:get", async () => serialService.getSettings());
   ipcMain.handle("serial:listPorts", async () => serialService.listPorts());
   ipcMain.handle("serial:getSnapshot", async () => serialService.getConnectionSnapshot());
+  ipcMain.handle("serial:getControlSnapshot", async () => serialService.getControlSnapshot());
   ipcMain.handle("serial:getTraceHistory", async () => serialService.getTraceHistory());
   ipcMain.handle("serial:open", async (_event, config: PortConfig) =>
     serialService.openConnection(config)
@@ -125,6 +129,12 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("serial:close", async () => serialService.closeConnection());
   ipcMain.handle("serial:reconnect", async () => serialService.reconnect());
   ipcMain.handle("serial:writePid", async (_event, pid: PidValues) => serialService.writePid(pid));
+  ipcMain.handle("serial:setControlMode", async (_event, mode: ControlMode) =>
+    serialService.setControlMode(mode)
+  );
+  ipcMain.handle("serial:setOpenLoopOutput", async (_event, value: number) =>
+    serialService.setOpenLoopOutput(value)
+  );
   ipcMain.handle("trace:openWindow", async () => {
     await createTraceWindow();
     return true;

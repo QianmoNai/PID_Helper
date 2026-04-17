@@ -27,10 +27,12 @@ export interface PidValues {
 }
 
 export interface ParsedSample {
+  sampleTimestampMs: number;
   target: number;
   actual: number;
   input: number;
   error: number;
+  reportedPid?: PidValues;
   receivedAt: number;
 }
 
@@ -39,6 +41,40 @@ export interface ParserStats {
   anomalyCount: number;
   truncatedFrames: number;
   discardedBytes: number;
+}
+
+export type ControlMode = "closed" | "open";
+
+export interface ControlSnapshot {
+  mode: ControlMode;
+  output: number;
+  message: string;
+  updatedAt?: number;
+}
+
+export type IdentificationStatus =
+  | "idle"
+  | "preparing"
+  | "running"
+  | "analyzing"
+  | "success"
+  | "failed";
+
+export interface IdentificationResult {
+  recommendedPid: PidValues;
+  stepOutput: number;
+  initialValue: number;
+  finalValue: number;
+  processGain: number;
+  deadTimeMs: number;
+  timeConstantMs: number;
+}
+
+export interface IdentificationSession {
+  status: IdentificationStatus;
+  message: string;
+  result?: IdentificationResult;
+  updatedAt?: number;
 }
 
 export interface SerialTraceEntry {
@@ -58,11 +94,13 @@ export interface ConnectionSnapshot {
   config?: PortConfig;
 }
 
-export interface PidWriteResult {
+export interface CommandWriteResult {
   ok: boolean;
   message: string;
   acknowledgedAt?: number;
 }
+
+export interface PidWriteResult extends CommandWriteResult {}
 
 export interface StoredSettings {
   recentConnection?: PortConfig;
@@ -88,10 +126,12 @@ export interface ProtocolFrame {
 
 export interface FeedbackFrameData {
   kind: "feedback";
+  sampleTimestampMs: number;
   target: number;
   actual: number;
   input: number;
   error: number;
+  reportedPid: PidValues;
 }
 
 export interface AckFrameData {

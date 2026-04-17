@@ -1,7 +1,10 @@
 import { EventEmitter } from "node:events";
 import { SerialPort } from "serialport";
 import type {
+  CommandWriteResult,
   ConnectionSnapshot,
+  ControlMode,
+  ControlSnapshot,
   ParsedSample,
   ParserStats,
   PidValues,
@@ -11,15 +14,20 @@ import type {
   SerialPortOption,
   StoredSettings
 } from "@shared/types";
+import {
+  formatModeCommand,
+  formatOpenLoopOutputCommand
+} from "@main/control-command";
 import { FeedbackProtocolParser } from "@main/protocol-parser";
 import { formatPidCommand } from "@main/pid-command";
-import { buildProtocolFrame } from "@main/protocol-frame";
+import { buildProtocolFrame, frameMarkers } from "@main/protocol-frame";
 import { mockReplayRecording } from "@main/mock-recording";
 import { SettingsRepository } from "@main/settings-repository";
 import { MOCK_PORT_PATH } from "@shared/constants";
 
 type ServiceEvents = {
   connection: (snapshot: ConnectionSnapshot) => void;
+  control: (snapshot: ControlSnapshot) => void;
   sample: (sample: ParsedSample) => void;
   parserStats: (stats: ParserStats) => void;
   trace: (entry: SerialTraceEntry) => void;
@@ -63,10 +71,43 @@ const formatTraceHex = (buffer: Buffer): string =>
     .map((byte) => byte.toString(16).toUpperCase().padStart(2, "0"))
     .join(" ");
 
+const parsePayloadFromFrame = (frame: Buffer): string | null => {
+  const startIndex = frame.indexOf(frameMarkers.start);
+  const endIndex = frame.lastIndexOf(frameMarkers.end);
+  if (startIndex < 0 || endIndex <= startIndex) {
+    return null;
+  }
+
+  const content = frame.subarray(startIndex + 1, endIndex).toString("utf8");
+  const separatorIndex = content.lastIndexOf("|");
+  if (separatorIndex < 0) {
+    return null;
+  }
+
+  return content.slice(0, separatorIndex);
+};
+
+const clampOutput = (value: number): number => Math.min(1, Math.max(0, value));
+
 class MockPortSession implements PortSession {
+  private static readonly feedbackIntervalMs = 120;
+  private static readonly openLoopDelayFrames = 2;
   private readonly interval: NodeJS.Timeout;
   private open = true;
   private cursor = 0;
+  private mode: ControlMode = "closed";
+  private openLoopOutput = 0;
+  private openLoopActual = 0;
+  private feedbackTimestampMs = 0;
+  private pidValues: PidValues = {
+    p: 1.2,
+    i: 0.35,
+    d: 0.08
+  };
+  private delayedOpenLoopOutputs = Array.from(
+    { length: MockPortSession.openLoopDelayFrames + 1 },
+    () => 0
+  );
 
   constructor(
     public readonly config: PortConfig,
@@ -76,24 +117,12 @@ class MockPortSession implements PortSession {
       if (!this.open) {
         return;
       }
-      const sample = mockReplayRecording[this.cursor % mockReplayRecording.length];
       this.cursor += 1;
-      const error = sample.target - sample.actual;
-      const input = sample.target * 0.35 + error * 1.8 + Math.sin(this.cursor / 8) * 0.4;
-      const frame = buildProtocolFrame(
-        [
-          sample.actual.toFixed(3),
-          sample.target.toFixed(3),
-          input.toFixed(3),
-          error.toFixed(3),
-          "0.000",
-          "0.000",
-          "0.000"
-        ].join(",")
-      );
-
+      this.feedbackTimestampMs += MockPortSession.feedbackIntervalMs;
+      const frame =
+        this.mode === "open" ? this.buildOpenLoopFrame() : this.buildClosedLoopFrame();
       this.onData(frame);
-    }, 120);
+    }, MockPortSession.feedbackIntervalMs);
   }
 
   async close(): Promise<void> {
@@ -101,13 +130,19 @@ class MockPortSession implements PortSession {
     clearInterval(this.interval);
   }
 
-  async write(_data: Buffer): Promise<void> {
+  async write(data: Buffer): Promise<void> {
     if (!this.open) {
       throw new Error("Mock port is closed");
     }
+    const payload = parsePayloadFromFrame(data);
+    if (!payload) {
+      throw new Error("Mock 设备收到无效命令帧");
+    }
+
+    const acknowledgement = this.applyMockCommand(payload);
     setTimeout(() => {
       if (this.open) {
-        this.onData(buildProtocolFrame("ACK;PID"));
+        this.onData(buildProtocolFrame(`ACK;${acknowledgement}`));
       }
     }, 220);
   }
@@ -115,12 +150,127 @@ class MockPortSession implements PortSession {
   isOpen(): boolean {
     return this.open;
   }
+
+  private buildClosedLoopFrame(): Buffer {
+    const sample = mockReplayRecording[this.cursor % mockReplayRecording.length];
+    const error = sample.target - sample.actual;
+    const input = sample.target * 0.35 + error * 1.8 + Math.sin(this.cursor / 8) * 0.4;
+    return buildProtocolFrame(
+      [
+        this.feedbackTimestampMs.toFixed(0),
+        sample.actual.toFixed(3),
+        sample.target.toFixed(3),
+        input.toFixed(3),
+        error.toFixed(3),
+        this.pidValues.p.toFixed(3),
+        this.pidValues.i.toFixed(3),
+        this.pidValues.d.toFixed(3)
+      ].join(",")
+    );
+  }
+
+  private buildOpenLoopFrame(): Buffer {
+    this.delayedOpenLoopOutputs = [
+      ...this.delayedOpenLoopOutputs.slice(1),
+      this.openLoopOutput
+    ];
+    const delayedOutput = this.delayedOpenLoopOutputs[0] ?? 0;
+    const effectiveDrive = Math.max(0, delayedOutput - 0.08);
+    const virtualTarget = effectiveDrive * 45;
+    const input = delayedOutput * 40;
+    this.openLoopActual += (virtualTarget - this.openLoopActual) * 0.14;
+    const noiseEnvelope =
+      delayedOutput > 0
+        ? Math.max(Math.abs(virtualTarget - this.openLoopActual) * 0.035, 0.015)
+        : 0;
+    const noise = delayedOutput > 0 ? Math.sin(this.cursor / 5) * noiseEnvelope : 0;
+    const actual = Math.max(0, this.openLoopActual + noise);
+    const error = virtualTarget - actual;
+
+    return buildProtocolFrame(
+      [
+        this.feedbackTimestampMs.toFixed(0),
+        actual.toFixed(3),
+        virtualTarget.toFixed(3),
+        input.toFixed(3),
+        error.toFixed(3),
+        this.pidValues.p.toFixed(3),
+        this.pidValues.i.toFixed(3),
+        this.pidValues.d.toFixed(3)
+      ].join(",")
+    );
+  }
+
+  private applyMockCommand(payload: string): string {
+    if (payload.startsWith("P=")) {
+      this.pidValues = this.parsePidPayload(payload);
+      return "PID";
+    }
+
+    if (payload === "MODE;OPEN") {
+      this.mode = "open";
+      this.openLoopOutput = 0;
+      this.openLoopActual = 0;
+      this.delayedOpenLoopOutputs = Array.from(
+        { length: MockPortSession.openLoopDelayFrames + 1 },
+        () => 0
+      );
+      return "OPEN";
+    }
+
+    if (payload === "MODE;CLOSED") {
+      this.mode = "closed";
+      this.openLoopOutput = 0;
+      this.openLoopActual = 0;
+      this.delayedOpenLoopOutputs = Array.from(
+        { length: MockPortSession.openLoopDelayFrames + 1 },
+        () => 0
+      );
+      return "CLOSED";
+    }
+
+    if (payload.startsWith("OUT=")) {
+      const nextOutput = Number(payload.slice(4));
+      if (!Number.isFinite(nextOutput)) {
+        throw new Error("Mock 设备收到非法开环输出值");
+      }
+      this.openLoopOutput = clampOutput(nextOutput);
+      return "OUT";
+    }
+
+    throw new Error(`Mock 设备暂不支持命令: ${payload}`);
+  }
+
+  private parsePidPayload(payload: string): PidValues {
+    const entries = Object.fromEntries(
+      payload.split(";").map((segment) => {
+        const [key, value] = segment.split("=");
+        return [key, Number(value)];
+      })
+    );
+    const nextPid = {
+      p: entries.P,
+      i: entries.I,
+      d: entries.D
+    };
+
+    if (Object.values(nextPid).some((value) => !Number.isFinite(value))) {
+      throw new Error("Mock 设备收到非法 PID 参数");
+    }
+
+    return nextPid;
+  }
 }
 
 export class SerialService extends EventEmitter {
   private readonly parser = new FeedbackProtocolParser();
   private traceCursor = 0;
   private traceHistory: SerialTraceEntry[] = [];
+  private controlSnapshot: ControlSnapshot = {
+    mode: "closed",
+    output: 0,
+    message: "闭环模式待命"
+  };
   private activeSession?: PortSession;
   private snapshot: ConnectionSnapshot = {
     state: "disconnected",
@@ -130,7 +280,9 @@ export class SerialService extends EventEmitter {
   private lastConfig?: PortConfig;
   private pendingAck?:
     | {
-        resolve: (result: PidWriteResult) => void;
+        expectedCommand: string;
+        successMessage: string;
+        resolve: (result: CommandWriteResult) => void;
         reject: (error: Error) => void;
         timer: NodeJS.Timeout;
       }
@@ -154,6 +306,10 @@ export class SerialService extends EventEmitter {
 
   getConnectionSnapshot(): ConnectionSnapshot {
     return { ...this.snapshot };
+  }
+
+  getControlSnapshot(): ControlSnapshot {
+    return { ...this.controlSnapshot };
   }
 
   getTraceHistory(): SerialTraceEntry[] {
@@ -185,6 +341,12 @@ export class SerialService extends EventEmitter {
     }
 
     this.parser.reset();
+    this.emitControl({
+      mode: "closed",
+      output: 0,
+      message: reconnect ? "重新连接完成后将回到闭环待命" : "闭环模式待命",
+      updatedAt: Date.now()
+    });
     this.lastConfig = config;
     this.emitConnection({
       state: reconnect ? "reconnecting" : "connecting",
@@ -231,6 +393,12 @@ export class SerialService extends EventEmitter {
 
     this.parser.flushIncomplete();
     this.emit("parserStats", this.parser.getStats());
+    this.emitControl({
+      mode: "closed",
+      output: 0,
+      message: "串口已关闭，已退出开环控制",
+      updatedAt: Date.now()
+    });
     this.emitConnection({
       state: "disconnected",
       message: reason,
@@ -253,46 +421,51 @@ export class SerialService extends EventEmitter {
   }
 
   async writePid(pid: PidValues): Promise<PidWriteResult> {
-    if (!this.activeSession || !this.activeSession.isOpen()) {
-      throw new Error("串口未连接");
-    }
-    if (this.pendingAck) {
-      throw new Error("已有待确认的 PID 参数发送任务");
-    }
-
-    const session = this.activeSession;
     const payload = formatPidCommand(pid);
-    this.recordTrace("tx", payload, "TX 命令");
+    return this.sendCommand(payload, {
+      traceLabel: "TX PID",
+      expectedAck: "PID",
+      successMessage: "设备已确认 PID 参数",
+      onResolve: () => {
+        return this.settingsRepository.saveLastAppliedPid(pid);
+      }
+    }) as Promise<PidWriteResult>;
+  }
 
-    return new Promise<PidWriteResult>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.pendingAck = undefined;
-        reject(new Error("等待设备 ACK 超时"));
-      }, 1500);
+  async setControlMode(mode: ControlMode): Promise<CommandWriteResult> {
+    return this.sendCommand(formatModeCommand(mode), {
+      traceLabel: "TX 控制模式",
+      expectedAck: mode === "open" ? "OPEN" : "CLOSED",
+      successMessage: mode === "open" ? "设备已进入开环模式" : "设备已恢复闭环模式",
+      onResolve: (result) => {
+        this.emitControl({
+          mode,
+          output: 0,
+          message: result.message,
+          updatedAt: result.acknowledgedAt ?? Date.now()
+        });
+      }
+    });
+  }
 
-      this.pendingAck = {
-        resolve: (result) => {
-          clearTimeout(timer);
-          this.pendingAck = undefined;
-          void this.settingsRepository.saveLastAppliedPid(pid);
-          resolve(result);
-        },
-        reject: (error) => {
-          clearTimeout(timer);
-          this.pendingAck = undefined;
-          reject(error);
-        },
-        timer
-      };
+  async setOpenLoopOutput(value: number): Promise<CommandWriteResult> {
+    if (this.controlSnapshot.mode !== "open") {
+      throw new Error("当前未处于开环模式，无法设置固定输出");
+    }
 
-      void session.write(payload).catch((error) => {
-        if (this.pendingAck?.timer !== timer) {
-          return;
-        }
-        this.pendingAck.reject(
-          error instanceof Error ? error : new Error("PID 参数写入失败")
-        );
-      });
+    const nextOutput = clampOutput(value);
+    return this.sendCommand(formatOpenLoopOutputCommand(nextOutput), {
+      traceLabel: "TX 开环输出",
+      expectedAck: "OUT",
+      successMessage: `设备已应用固定输出 ${nextOutput.toFixed(3)}`,
+      onResolve: (result) => {
+        this.emitControl({
+          mode: "open",
+          output: nextOutput,
+          message: result.message,
+          updatedAt: result.acknowledgedAt ?? Date.now()
+        });
+      }
     });
   }
 
@@ -371,10 +544,10 @@ export class SerialService extends EventEmitter {
     this.emit("parserStats", result.stats);
 
     for (const ack of result.acknowledgements) {
-      if (ack.command === "PID" && this.pendingAck) {
+      if (this.pendingAck && ack.command === this.pendingAck.expectedCommand) {
         this.pendingAck.resolve({
           ok: true,
-          message: "设备已确认 PID 参数",
+          message: this.pendingAck.successMessage,
           acknowledgedAt: Date.now()
         });
       }
@@ -395,6 +568,11 @@ export class SerialService extends EventEmitter {
     this.emit("connection", { ...snapshot });
   }
 
+  private emitControl(snapshot: ControlSnapshot): void {
+    this.controlSnapshot = snapshot;
+    this.emit("control", { ...snapshot });
+  }
+
   private recordTrace(direction: "rx" | "tx", buffer: Buffer, label: string): void {
     const entry: SerialTraceEntry = {
       id: `trace-${Date.now()}-${this.traceCursor}`,
@@ -409,5 +587,65 @@ export class SerialService extends EventEmitter {
     this.traceCursor += 1;
     this.traceHistory = [...this.traceHistory, entry].slice(-TRACE_HISTORY_LIMIT);
     this.emit("trace", entry);
+  }
+
+  private async sendCommand(
+    payload: Buffer,
+    options: {
+      traceLabel: string;
+      expectedAck: string;
+      successMessage: string;
+      onResolve?: (result: CommandWriteResult) => void | Promise<void>;
+    }
+  ): Promise<CommandWriteResult> {
+    if (!this.activeSession || !this.activeSession.isOpen()) {
+      throw new Error("串口未连接");
+    }
+    if (this.pendingAck) {
+      throw new Error("已有待确认的串口命令正在执行");
+    }
+
+    const session = this.activeSession;
+    this.recordTrace("tx", payload, options.traceLabel);
+
+    return new Promise<CommandWriteResult>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingAck = undefined;
+        reject(new Error("等待设备 ACK 超时"));
+      }, 1500);
+
+      this.pendingAck = {
+        expectedCommand: options.expectedAck,
+        successMessage: options.successMessage,
+        resolve: (result) => {
+          clearTimeout(timer);
+          this.pendingAck = undefined;
+          void Promise.resolve(options.onResolve?.(result))
+            .then(() => {
+              resolve(result);
+            })
+            .catch((error) => {
+              reject(
+                error instanceof Error ? error : new Error("串口命令后处理失败")
+              );
+            });
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          this.pendingAck = undefined;
+          reject(error);
+        },
+        timer
+      };
+
+      void session.write(payload).catch((error) => {
+        if (this.pendingAck?.timer !== timer) {
+          return;
+        }
+        this.pendingAck.reject(
+          error instanceof Error ? error : new Error("串口命令写入失败")
+        );
+      });
+    });
   }
 }

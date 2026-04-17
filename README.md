@@ -23,6 +23,7 @@ npm run dev
 - `release/PID Helper-Setup-0.1.0.exe`：安装包
 
 协议文档见 `docs/protocol.md`。
+下位机对接要求见 `docs/lower-controller-requirements.md`。
 
 ## 联调方式
 
@@ -40,7 +41,7 @@ npm run dev
 - 反馈帧与 ACK 帧都采用 `STX payload|checksum ETX` 结构
 - `STX` 为 `0x02`，`ETX` 为 `0x03`
 - 校验和为 `payload` 所有字符编码求和后按 `0xFF` 截断，再转两位十六进制大写
-- 反馈 payload 形如 `29.125,30.000,0.250,0.875,1.200,0.350,0.080`
+- 反馈 payload 形如 `12340,29.125,30.000,0.250,0.875,1.200,0.350,0.080`
 - ACK payload 形如 `ACK;PID`
 - PID 下发 payload 形如 `P=1.200;I=0.350;D=0.080`
 - 当前发送成功语义依赖设备 ACK；超过 1500ms 未收到 ACK 判定为超时

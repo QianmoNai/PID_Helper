@@ -18,21 +18,31 @@ const createInitialStats = (): ParserStats => ({
 
 const parseFeedbackPayload = (payload: string): FeedbackFrameData | null => {
   const parts = payload.split(",").map((entry) => entry.trim());
-  if (parts.length !== 7) {
+  if (parts.length !== 8) {
     return null;
   }
 
-  const [nowpoint, setpoint, input, error, p, i, d] = parts.map(Number);
-  if ([nowpoint, setpoint, input, error, p, i, d].some((value) => !Number.isFinite(value))) {
+  const [sampleTimestampMs, nowpoint, setpoint, input, error, p, i, d] = parts.map(Number);
+  if (
+    [sampleTimestampMs, nowpoint, setpoint, input, error, p, i, d].some(
+      (value) => !Number.isFinite(value)
+    )
+  ) {
     return null;
   }
 
   return {
     kind: "feedback",
+    sampleTimestampMs,
     target: setpoint,
     actual: nowpoint,
     input,
-    error
+    error,
+    reportedPid: {
+      p,
+      i,
+      d
+    }
   };
 };
 
@@ -103,10 +113,12 @@ export class FeedbackProtocolParser {
       if (feedback) {
         this.stats.validFrames += 1;
         samples.push({
+          sampleTimestampMs: feedback.sampleTimestampMs,
           target: feedback.target,
           actual: feedback.actual,
           input: feedback.input,
           error: feedback.error,
+          reportedPid: feedback.reportedPid,
           receivedAt
         });
         continue;
