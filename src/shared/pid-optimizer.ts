@@ -18,6 +18,14 @@ interface ClosedLoopInput {
   tailDurationMs?: number;
 }
 
+interface ClosedLoopTrackingInput {
+  samples: ParsedSample[];
+  observationStartedAt: number;
+  targetSetpoint: number;
+  tailDurationMs?: number;
+  warmupMs?: number;
+}
+
 export interface ClosedLoopSettledDiagnostics {
   settled: boolean;
   reason:
@@ -35,6 +43,24 @@ export interface ClosedLoopSettledDiagnostics {
   elapsedMs: number;
   baselineValue: number;
   stepAmplitude: number;
+  acceptableBand: number;
+  maxTailError: number;
+  inputRipple: number;
+  inputRippleLimit: number;
+}
+
+export interface ClosedLoopTrackingDiagnostics {
+  settled: boolean;
+  reason:
+    | "steady"
+    | "not-enough-post-step"
+    | "warming-up"
+    | "not-enough-tail-samples"
+    | "error-out-of-band"
+    | "input-ripple-too-large";
+  postStepSampleCount: number;
+  tailSampleCount: number;
+  elapsedMs: number;
   acceptableBand: number;
   maxTailError: number;
   inputRipple: number;
@@ -231,6 +257,107 @@ export const inspectClosedLoopSettling = ({
 export const detectClosedLoopSettled = (input: ClosedLoopInput): boolean =>
   inspectClosedLoopSettling(input).settled;
 
+export const inspectClosedLoopTracking = ({
+  samples,
+  observationStartedAt,
+  targetSetpoint,
+  tailDurationMs = 900,
+  warmupMs = 1_200
+}: ClosedLoopTrackingInput): ClosedLoopTrackingDiagnostics => {
+  const timeDomain = resolveTimeDomain(samples, observationStartedAt, 500);
+  const postStepSamples = samples
+    .filter((sample) => timeDomain.getSampleTime(sample) >= timeDomain.stepStartedAt)
+    .sort((left, right) => compareByTime(left, right, timeDomain.getSampleTime));
+
+  if (postStepSamples.length < 6) {
+    return {
+      settled: false,
+      reason: "not-enough-post-step",
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs: 0,
+      acceptableBand: Math.max(Math.abs(targetSetpoint) * 0.0125, 0.2),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Math.max(0.18, Math.abs(targetSetpoint) * 0.0075)
+    };
+  }
+
+  const lastSample = postStepSamples.at(-1);
+  if (!lastSample) {
+    return {
+      settled: false,
+      reason: "not-enough-post-step",
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs: 0,
+      acceptableBand: Math.max(Math.abs(targetSetpoint) * 0.0125, 0.2),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Math.max(0.18, Math.abs(targetSetpoint) * 0.0075)
+    };
+  }
+
+  const lastTimestamp = timeDomain.getSampleTime(lastSample);
+  const elapsedMs = lastTimestamp - timeDomain.stepStartedAt;
+  const acceptableBand = Math.max(Math.abs(targetSetpoint) * 0.0125, 0.2);
+  const inputRippleLimit = Math.max(0.18, Math.abs(targetSetpoint) * 0.0075);
+
+  if (elapsedMs < Math.max(tailDurationMs, warmupMs)) {
+    return {
+      settled: false,
+      reason: "warming-up",
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: 0,
+      elapsedMs,
+      acceptableBand: Number(acceptableBand.toFixed(4)),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Number(inputRippleLimit.toFixed(4))
+    };
+  }
+
+  const tailSamples = postStepSamples.filter(
+    (sample) => lastTimestamp - timeDomain.getSampleTime(sample) <= tailDurationMs
+  );
+  if (tailSamples.length < 5) {
+    return {
+      settled: false,
+      reason: "not-enough-tail-samples",
+      postStepSampleCount: postStepSamples.length,
+      tailSampleCount: tailSamples.length,
+      elapsedMs,
+      acceptableBand: Number(acceptableBand.toFixed(4)),
+      maxTailError: 0,
+      inputRipple: 0,
+      inputRippleLimit: Number(inputRippleLimit.toFixed(4))
+    };
+  }
+
+  const tailErrors = tailSamples.map((sample) => Math.abs(targetSetpoint - sample.actual));
+  const tailInputs = tailSamples.map((sample) => sample.input);
+  const maxTailError = Math.max(...tailErrors);
+  const inputRipple = Math.max(...tailInputs) - Math.min(...tailInputs);
+  const settled = maxTailError <= acceptableBand && inputRipple <= inputRippleLimit;
+
+  return {
+    settled,
+    reason:
+      maxTailError > acceptableBand
+        ? "error-out-of-band"
+        : inputRipple > inputRippleLimit
+          ? "input-ripple-too-large"
+          : "steady",
+    postStepSampleCount: postStepSamples.length,
+    tailSampleCount: tailSamples.length,
+    elapsedMs,
+    acceptableBand: Number(acceptableBand.toFixed(4)),
+    maxTailError: Number(maxTailError.toFixed(4)),
+    inputRipple: Number(inputRipple.toFixed(4)),
+    inputRippleLimit: Number(inputRippleLimit.toFixed(4))
+  };
+};
+
 export const evaluateClosedLoopResponse = ({
   samples,
   stepStartedAt,
@@ -412,8 +539,11 @@ export const validateOptimizationTarget = (
   if (config.maxStepDelta <= 0) {
     return "目标值正负变化范围必须大于 0";
   }
+  if (config.swarmSize < 2) {
+    return "粒子数量至少为 2";
+  }
   if (config.maxRounds < 1) {
-    return "最大轮数至少为 1";
+    return "最大迭代数至少为 1";
   }
   return null;
 };

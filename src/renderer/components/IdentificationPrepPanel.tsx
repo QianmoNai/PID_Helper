@@ -107,9 +107,8 @@ export const IdentificationPrepPanel = ({
     </div>
 
     <p className="inline-hint">
-      一键自动辨识会用开环阶跃给出 PID 初值；闭环自动优化会在闭环模式下围绕测试目标值做
-      负偏位置、目标位置、正偏位置这三个阶跃测试，并只在 P、I、D 三个参数上依次做小步试探，
-      变差就立即回退。
+      一键自动辨识会用开环阶跃给出 PID 初值；闭环自动优化会在闭环模式下用 PSO 粒子群搜索
+      PID，并围绕测试目标值做负偏位置、目标位置、正偏位置这三个阶跃测试，综合评分更优才会保留。
     </p>
 
     {identification.result ? (
@@ -238,7 +237,22 @@ export const IdentificationPrepPanel = ({
         </label>
 
         <label className="field">
-          <span>最大轮数</span>
+          <span>粒子数量</span>
+          <input
+            className="number-input"
+            type="number"
+            step="1"
+            min={2}
+            max={8}
+            value={optimization.config.swarmSize}
+            onChange={(event) =>
+              onSetOptimizationField("swarmSize", Number(event.target.value))
+            }
+          />
+        </label>
+
+        <label className="field">
+          <span>最大迭代数</span>
           <input
             className="number-input"
             type="number"
@@ -259,8 +273,12 @@ export const IdentificationPrepPanel = ({
           <strong>{optimization.message}</strong>
         </div>
         <div className="metric-card">
-          <span>当前轮次</span>
+          <span>当前迭代</span>
           <strong>{optimization.round}</strong>
+        </div>
+        <div className="metric-card">
+          <span>粒子数量</span>
+          <strong>{optimization.config.swarmSize}</strong>
         </div>
         <div className="metric-card">
           <span>基线 SP</span>
@@ -309,7 +327,7 @@ export const IdentificationPrepPanel = ({
             <strong>{optimization.result.acceptedTrials}</strong>
           </div>
           <div className="metric-card">
-            <span>完成轮数</span>
+            <span>完成迭代</span>
             <strong>{optimization.result.roundsCompleted}</strong>
           </div>
         </div>
@@ -318,7 +336,7 @@ export const IdentificationPrepPanel = ({
       {optimization.latestTrial ? (
         <div className="identification-grid">
           <div className="metric-card">
-            <span>最近候选 PID</span>
+            <span>最近粒子 PID</span>
             <strong>
               {optimization.latestTrial.pid.p.toFixed(3)} /{" "}
               {optimization.latestTrial.pid.i.toFixed(3)} /{" "}
@@ -326,7 +344,7 @@ export const IdentificationPrepPanel = ({
             </strong>
           </div>
           <div className="metric-card">
-            <span>最近候选分数</span>
+            <span>最近粒子分数</span>
             <strong>{optimization.latestTrial.metrics.score.toFixed(3)}</strong>
           </div>
           <div className="metric-card">

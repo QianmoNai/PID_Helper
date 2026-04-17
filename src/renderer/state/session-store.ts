@@ -5,7 +5,6 @@ import {
   createPidSessionState,
   createSendingState,
   replaceDraftPid,
-  restoreAppliedPid,
   sendDraftPid as resolveDraftSend,
   updateDraftPid
 } from "@shared/pid-session";
@@ -14,12 +13,17 @@ import {
   estimatePidFromStepResponse
 } from "@shared/pid-identification";
 import {
+  advancePsoSwarm,
+  createDefaultPsoOptions,
+  createPsoSwarm,
+  recordPsoParticleScore
+} from "@shared/pid-pso";
+import {
   buildOptimizationTargets,
   combinePerformanceMetrics,
   evaluateClosedLoopResponse,
-  generatePidCandidates,
+  inspectClosedLoopTracking,
   inspectClosedLoopSettling,
-  isMeaningfulImprovement,
   validateOptimizationTarget
 } from "@shared/pid-optimizer";
 import type {
@@ -77,8 +81,9 @@ const defaultIdentification: IdentificationSession = {
 
 const defaultOptimizationConfig: OptimizationConfig = {
   targetSetpoint: 24,
-  maxStepDelta: 10,
-  maxRounds: 6
+  maxStepDelta: 6,
+  swarmSize: 4,
+  maxRounds: 3
 };
 
 const defaultOptimization = (): OptimizationSession => ({
@@ -98,7 +103,6 @@ const AUTO_IDENTIFICATION_POLL_MS = 240;
 const AUTO_IDENTIFICATION_MAX_WAIT_MS = 10_000;
 const CLOSED_LOOP_POLL_MS = 250;
 const CLOSED_LOOP_MAX_WAIT_MS = 10_000;
-const CLOSED_LOOP_BASELINE_SETTLE_MS = 700;
 
 let subscriptionsRegistered = false;
 let renderLoopStarted = false;
@@ -137,6 +141,19 @@ const clonePid = (pid: PidValues): PidValues => ({
   i: pid.i,
   d: pid.d
 });
+
+const buildPenaltyMetrics = (baselineScore = 1_000): PerformanceMetrics => {
+  const penaltyScore = Number((Math.max(baselineScore * 8, 1_000)).toFixed(4));
+
+  return {
+    itae: penaltyScore,
+    overshoot: penaltyScore,
+    settlingTimeMs: Number(10_000),
+    steadyError: penaltyScore,
+    controlRipple: penaltyScore,
+    score: penaltyScore
+  };
+};
 
 const sampleWindow = (stepStartedAt: number): ParsedSample[] =>
   rollingBuffer
@@ -189,8 +206,8 @@ interface SessionStore {
   closeConnection(): Promise<void>;
   reconnect(): Promise<void>;
   setDraftField(field: "p" | "i" | "d", value: number): void;
-  restoreApplied(): void;
   readLatestReportedPid(): void;
+  sendSetpoint(value: number): Promise<void>;
   sendDraft(): Promise<void>;
 }
 
@@ -535,20 +552,65 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         result
       });
 
-      set((current) => ({
-        pidSession: replaceDraftPid(
-          current.pidSession,
-          result.recommendedPid,
-          "自动辨识已生成草稿 PID 初值"
-        ),
+      const draftSession = replaceDraftPid(
+        get().pidSession,
+        result.recommendedPid,
+        "自动辨识已生成并准备下发 PID 初值"
+      );
+      const sendingSession = {
+        ...draftSession,
+        sendState: createSendingState()
+      };
+
+      set({
+        pidSession: sendingSession,
         identification: {
-          status: "success",
-          message: "自动辨识完成，已将建议值写入草稿区",
+          status: "analyzing",
+          message: "自动辨识完成，正在自动下发 PID 初值...",
           result,
           updatedAt: Date.now()
         },
-        statusHint: "自动辨识完成，已将建议值写入草稿区"
-      }));
+        statusHint: "自动辨识完成，正在自动下发 PID 初值..."
+      });
+
+      const deliveredSession = await resolveDraftSend(sendingSession, {
+        writable: get().connection.writable,
+        write: (pid) => window.pidApi.writePid(pid)
+      });
+
+      if (deliveredSession.sendState.status === "success") {
+        writeLog("info", "renderer.identification", "自动辨识结果已自动下发", {
+          targetOutput,
+          pid: result.recommendedPid,
+          sendState: deliveredSession.sendState
+        });
+        set({
+          pidSession: deliveredSession,
+          identification: {
+            status: "success",
+            message: "自动辨识完成，已自动下发初始 PID",
+            result,
+            updatedAt: Date.now()
+          },
+          statusHint: "自动辨识完成，已自动下发初始 PID"
+        });
+      } else {
+        writeLog("warn", "renderer.identification", "自动辨识结果自动下发失败", {
+          targetOutput,
+          pid: result.recommendedPid,
+          sendState: deliveredSession.sendState
+        });
+        set({
+          pidSession: deliveredSession,
+          identification: {
+            status: "success",
+            message: `自动辨识完成，但自动下发失败：${deliveredSession.sendState.message}`,
+            result,
+            updatedAt: Date.now()
+          },
+          statusHint: `自动辨识完成，但自动下发失败：${deliveredSession.sendState.message}`
+        });
+      }
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "自动辨识失败，请检查反馈和测试输出";
@@ -685,10 +747,15 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     );
     optimizationAbortRequested = false;
     const optimizationTargets = buildOptimizationTargets(state.optimization.config);
+    const psoOptions = createDefaultPsoOptions(
+      baselinePid,
+      state.optimization.config.swarmSize
+    );
     writeLog("info", "renderer.optimization", "开始闭环自动优化", {
       baselineSetpoint,
       targetSetpoint: state.optimization.config.targetSetpoint,
       optimizationTargets,
+      psoOptions,
       config: state.optimization.config,
       baselinePid
     });
@@ -696,20 +763,32 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     const waitForClosedLoopResponse = async (
       targetSetpoint: number,
       phase: "baseline" | "trial",
-      round: number
+      round: number,
+      phaseLabel = phase === "baseline" ? "基线测试" : `PSO 第 ${round} 次迭代`
     ) => {
       const stepResult = await window.pidApi.setSetpoint(targetSetpoint);
       const stepStartedAt = stepResult.acknowledgedAt ?? Date.now();
       const captureStartedAt = Date.now();
       let samples = sampleWindow(stepStartedAt);
+      const waitMessage = `${phaseLabel}：正在等待闭环响应稳定...`;
+
+      set((current) => ({
+        optimization: {
+          ...current.optimization,
+          status: phase,
+          message: waitMessage,
+          round,
+          baselineSetpoint,
+          updatedAt: Date.now()
+        },
+        statusHint: waitMessage
+      }));
 
       while (true) {
         if (optimizationAbortRequested) {
           throw new Error("__OPTIMIZATION_STOPPED__");
         }
 
-        await sleep(CLOSED_LOOP_POLL_MS);
-        samples = sampleWindow(stepStartedAt);
         const diagnostics = inspectClosedLoopSettling({
           samples,
           stepStartedAt,
@@ -719,6 +798,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           writeLog("info", "renderer.optimization", "闭环响应已进入稳态", {
             phase,
             round,
+            phaseLabel,
             targetSetpoint,
             diagnostics
           });
@@ -729,6 +809,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           writeLog("warn", "renderer.optimization", "闭环响应在限定时间内未进入稳态", {
             phase,
             round,
+            phaseLabel,
             targetSetpoint,
             diagnostics,
             sampleCount: samples.length
@@ -736,19 +817,8 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           throw new Error("闭环响应在限定时间内未进入稳态，请检查目标值或 PID 参数");
         }
 
-        const phaseLabel = phase === "baseline" ? "基线测试" : `候选测试第 ${round} 轮`;
-        const waitMessage = `${phaseLabel}：正在等待闭环响应稳定...`;
-        set((current) => ({
-          optimization: {
-            ...current.optimization,
-            status: phase,
-            message: waitMessage,
-            round,
-            baselineSetpoint,
-            updatedAt: Date.now()
-          },
-          statusHint: waitMessage
-        }));
+        await sleep(CLOSED_LOOP_POLL_MS);
+        samples = sampleWindow(stepStartedAt);
       }
 
       return {
@@ -757,9 +827,89 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       };
     };
 
+    const settleAtCenterTarget = async (
+      pid: PidValues,
+      phase: "baseline" | "trial",
+      round: number,
+      phaseLabel: string
+    ) => {
+      writeLog("info", "renderer.optimization", "开始回到中心目标并等待稳态", {
+        phase,
+        round,
+        phaseLabel,
+        centerTarget: state.optimization.config.targetSetpoint,
+        pid
+      });
+
+      await window.pidApi.writePid(pid);
+      const setpointResult = await window.pidApi.setSetpoint(
+        state.optimization.config.targetSetpoint
+      );
+      const observationStartedAt = setpointResult.acknowledgedAt ?? Date.now();
+      const captureStartedAt = Date.now();
+      let samples = sampleWindow(observationStartedAt);
+      const waitMessage = `${phaseLabel}：正在等待中心目标稳定...`;
+
+      set((current) => ({
+        optimization: {
+          ...current.optimization,
+          status: phase,
+          message: waitMessage,
+          round,
+          baselineSetpoint,
+          updatedAt: Date.now()
+        },
+        statusHint: waitMessage
+      }));
+
+      while (true) {
+        if (optimizationAbortRequested) {
+          throw new Error("__OPTIMIZATION_STOPPED__");
+        }
+
+        const diagnostics = inspectClosedLoopTracking({
+          samples,
+          observationStartedAt,
+          targetSetpoint: state.optimization.config.targetSetpoint
+        });
+        if (diagnostics.settled) {
+          writeLog("info", "renderer.optimization", "中心目标已稳定", {
+            phase,
+            round,
+            phaseLabel,
+            centerTarget: state.optimization.config.targetSetpoint,
+            pid,
+            diagnostics,
+            sampleCount: samples.length
+          });
+          return {
+            stepStartedAt: observationStartedAt,
+            samples
+          };
+        }
+
+        if (Date.now() - captureStartedAt >= CLOSED_LOOP_MAX_WAIT_MS) {
+          writeLog("warn", "renderer.optimization", "中心目标在限定时间内未进入稳态", {
+            phase,
+            round,
+            phaseLabel,
+            centerTarget: state.optimization.config.targetSetpoint,
+            pid,
+            diagnostics,
+            sampleCount: samples.length
+          });
+          throw new Error("中心目标在限定时间内未进入稳态，请检查 PID 参数或目标值");
+        }
+
+        await sleep(CLOSED_LOOP_POLL_MS);
+        samples = sampleWindow(observationStartedAt);
+      }
+    };
+
     let bestPid = clonePid(baselinePid);
     let bestMetrics: PerformanceMetrics | undefined;
     let baselineMetrics: PerformanceMetrics | undefined;
+    let swarm = createPsoSwarm(baselinePid, psoOptions);
     let acceptedTrials = 0;
     let completedRounds = 0;
 
@@ -779,8 +929,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
     try {
       await window.pidApi.setControlMode("closed");
-      await window.pidApi.setSetpoint(state.optimization.config.targetSetpoint);
-      await sleep(CLOSED_LOOP_BASELINE_SETTLE_MS);
+      await settleAtCenterTarget(baselinePid, "baseline", 0, "基线测试预备");
 
       const runThreePointEvaluation = async (
         phase: "baseline" | "trial",
@@ -795,7 +944,14 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
           const positionLabel =
             index === 0 ? "负偏位置" : index === 1 ? "目标位置" : "正偏位置";
-          const response = await waitForClosedLoopResponse(targetSetpoint, phase, round);
+          const response = await waitForClosedLoopResponse(
+            targetSetpoint,
+            phase,
+            round,
+            phase === "baseline"
+              ? `基线测试（${positionLabel}）`
+              : `PSO 第 ${round} 次迭代（${positionLabel}）`
+          );
           const metrics = evaluateClosedLoopResponse({
             samples: response.samples,
             stepStartedAt: response.stepStartedAt,
@@ -843,6 +999,9 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
       baselineMetrics = await runThreePointEvaluation("baseline", 0);
       bestMetrics = baselineMetrics;
+      swarm = swarm.map((particle, index) =>
+        index === 0 ? recordPsoParticleScore(particle, baselineMetrics!.score) : particle
+      );
       writeLog("info", "renderer.optimization", "完成基线闭环测试", {
         optimizationTargets,
         baselineMetrics
@@ -851,41 +1010,88 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       let stagnantRounds = 0;
       for (let round = 1; round <= state.optimization.config.maxRounds; round += 1) {
         completedRounds = round;
-        const candidates = generatePidCandidates(bestPid, round - 1);
-        let roundAccepted = false;
+        if (round > 1) {
+          swarm = advancePsoSwarm(swarm, bestPid, psoOptions);
+        }
 
-        for (const candidate of candidates) {
+        let roundAccepted = false;
+        const particleStartIndex = round === 1 ? 1 : 0;
+
+        for (let particleIndex = particleStartIndex; particleIndex < swarm.length; particleIndex += 1) {
           if (optimizationAbortRequested) {
             throw new Error("__OPTIMIZATION_STOPPED__");
           }
 
-          await window.pidApi.setSetpoint(state.optimization.config.targetSetpoint);
-          await sleep(CLOSED_LOOP_BASELINE_SETTLE_MS);
+          const particle = swarm[particleIndex]!;
+          const candidate = clonePid(particle.position);
+          await settleAtCenterTarget(
+            bestPid,
+            "trial",
+            round,
+            `PSO 第 ${round} 次迭代，第 ${particleIndex + 1}/${swarm.length} 个粒子预备`
+          );
 
           set((current) => ({
             optimization: {
               ...current.optimization,
               status: "trial",
-              message: `正在测试候选 PID，第 ${round} 轮（三位置阶跃）：${candidate.p.toFixed(3)} / ${candidate.i.toFixed(3)} / ${candidate.d.toFixed(3)}`,
+              message: `PSO 第 ${round} 次迭代，第 ${particleIndex + 1}/${swarm.length} 个粒子：${candidate.p.toFixed(3)} / ${candidate.i.toFixed(3)} / ${candidate.d.toFixed(3)}`,
               baselineSetpoint,
               round,
               updatedAt: Date.now()
             },
-            statusHint: `正在测试候选 PID，第 ${round} 轮（三位置阶跃）...`
+            statusHint: `PSO 第 ${round} 次迭代，第 ${particleIndex + 1}/${swarm.length} 个粒子测试中...`
           }));
 
-          writeLog("info", "renderer.optimization", "开始测试候选 PID", {
+          writeLog("info", "renderer.optimization", "开始测试 PSO 粒子", {
             round,
+            particleId: particle.id,
+            particleIndex: particleIndex + 1,
+            swarmSize: swarm.length,
             optimizationTargets,
             candidate
           });
-          await window.pidApi.writePid(candidate);
-          const trialMetrics = await runThreePointEvaluation("trial", round);
 
-          const accepted = isMeaningfulImprovement(bestMetrics.score, trialMetrics.score);
-          const reason = accepted
-            ? "候选 PID 改善了闭环评分，已保留"
-            : "候选 PID 未带来明显改善，已回退";
+          const currentBestScore = bestMetrics!.score;
+          let trialMetrics: PerformanceMetrics;
+          let accepted = false;
+          let reason = "";
+          let failed = false;
+
+          try {
+            await settleAtCenterTarget(
+              candidate,
+              "trial",
+              round,
+              `PSO 第 ${round} 次迭代，第 ${particleIndex + 1}/${swarm.length} 个粒子加载`
+            );
+            trialMetrics = await runThreePointEvaluation("trial", round);
+            accepted = trialMetrics.score < currentBestScore;
+            reason = accepted
+              ? "该粒子刷新了当前最优评分，已保留"
+              : "该粒子未刷新当前最优评分，已回退";
+          } catch (error) {
+            if (error instanceof Error && error.message === "__OPTIMIZATION_STOPPED__") {
+              throw error;
+            }
+
+            failed = true;
+            trialMetrics = buildPenaltyMetrics(currentBestScore);
+            reason = `粒子测试失败：${
+              error instanceof Error ? error.message : "未知错误"
+            }，已记为罚分并回退`;
+            writeLog("warn", "renderer.optimization", "PSO 粒子测试失败", {
+              round,
+              particleId: particle.id,
+              particleIndex: particleIndex + 1,
+              candidate,
+              error: normalizeLogError(error)
+            });
+          }
+
+          swarm = swarm.map((entry, index) =>
+            index === particleIndex ? recordPsoParticleScore(entry, trialMetrics.score) : entry
+          );
 
           set((current) => ({
             optimization: {
@@ -904,10 +1110,13 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
             },
             statusHint: reason
           }));
-          writeLog("info", "renderer.optimization", "完成候选 PID 评分", {
+          writeLog("info", "renderer.optimization", "完成 PSO 粒子评分", {
             round,
+            particleId: particle.id,
+            particleIndex: particleIndex + 1,
             candidate,
             accepted,
+            failed,
             reason,
             trialMetrics,
             bestMetrics
@@ -918,35 +1127,36 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
             bestMetrics = trialMetrics;
             acceptedTrials += 1;
             roundAccepted = true;
-            writeLog("info", "renderer.optimization", "接受新的候选 PID", {
+            writeLog("info", "renderer.optimization", "接受新的 PSO 全局最优 PID", {
               round,
+              particleId: particle.id,
               bestPid,
               bestMetrics
             });
-            break;
-          }
-
-          set((current) => ({
-            optimization: {
-              ...current.optimization,
-              status: "rolling_back",
-              message: "正在回退到当前最佳 PID...",
-              baselineSetpoint,
+          } else {
+            set((current) => ({
+              optimization: {
+                ...current.optimization,
+                status: "rolling_back",
+                message: "正在回退到当前最佳 PID...",
+                baselineSetpoint,
+                round,
+                updatedAt: Date.now()
+              },
+              statusHint: "正在回退到当前最佳 PID..."
+            }));
+            writeLog("info", "renderer.optimization", "回退到当前最佳 PID", {
               round,
-              updatedAt: Date.now()
-            },
-            statusHint: "正在回退到当前最佳 PID..."
-          }));
-          writeLog("info", "renderer.optimization", "回退到当前最佳 PID", {
-            round,
-            bestPid
-          });
-          await window.pidApi.writePid(bestPid);
+              particleId: particle.id,
+              bestPid
+            });
+            await window.pidApi.writePid(bestPid);
+          }
         }
 
         stagnantRounds = roundAccepted ? 0 : stagnantRounds + 1;
-        if (stagnantRounds >= 3) {
-          writeLog("info", "renderer.optimization", "连续多轮无提升，提前结束优化", {
+        if (stagnantRounds >= 2) {
+          writeLog("info", "renderer.optimization", "PSO 连续多次迭代无提升，提前结束优化", {
             stagnantRounds,
             completedRounds
           });
@@ -965,7 +1175,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           status: "success",
           message: "闭环自动优化完成，最佳 PID 已写入草稿区",
           baselineSetpoint,
-          round: current.optimization.config.maxRounds,
+          round: completedRounds,
           result: {
             bestPid: clonePid(bestPid),
             baselinePid: clonePid(baselinePid),
@@ -1095,12 +1305,6 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }));
   },
 
-  restoreApplied() {
-    set((state) => ({
-      pidSession: restoreAppliedPid(state.pidSession)
-    }));
-  },
-
   readLatestReportedPid() {
     const latestReportedPid = get().latestReportedPid;
     if (!latestReportedPid) {
@@ -1118,6 +1322,56 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       ),
       statusHint: "已将最近串口反馈 PID 写入草稿区"
     }));
+  },
+
+  async sendSetpoint(value) {
+    const state = get();
+    if (!state.connection.writable) {
+      writeLog("warn", "renderer.control", "串口未连接，无法下发目标值", {
+        value
+      });
+      set({
+        statusHint: "串口未连接，无法下发目标值"
+      });
+      return;
+    }
+
+    if (state.control.mode !== "closed") {
+      writeLog("warn", "renderer.control", "当前不在闭环模式，拒绝下发目标值", {
+        value,
+        mode: state.control.mode
+      });
+      set({
+        statusHint: "当前不在闭环模式，无法下发目标值"
+      });
+      return;
+    }
+
+    if (!Number.isFinite(value)) {
+      set({
+        statusHint: "目标值必须是有效数字"
+      });
+      return;
+    }
+
+    try {
+      const result = await window.pidApi.setSetpoint(value);
+      writeLog("info", "renderer.control", "目标值下发完成", {
+        value,
+        result
+      });
+      set({
+        statusHint: result.message
+      });
+    } catch (error) {
+      writeLog("error", "renderer.control", "目标值下发失败", {
+        value,
+        error: normalizeLogError(error)
+      });
+      set({
+        statusHint: error instanceof Error ? error.message : "目标值下发失败"
+      });
+    }
   },
 
   async sendDraft() {

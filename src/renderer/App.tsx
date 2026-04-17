@@ -5,7 +5,7 @@ import { IdentificationPrepPanel } from "@renderer/components/IdentificationPrep
 import { PidEditor } from "@renderer/components/PidEditor";
 import { RealtimeChart } from "@renderer/components/RealtimeChart";
 import { StatusBanner } from "@renderer/components/StatusBanner";
-import { selectPidDirty, useSessionStore } from "@renderer/state/session-store";
+import { useSessionStore } from "@renderer/state/session-store";
 
 export const App = () => {
   const view = new URLSearchParams(window.location.search).get("view");
@@ -48,12 +48,10 @@ export const App = () => {
     closeConnection,
     reconnect,
     setDraftField,
-    restoreApplied,
     readLatestReportedPid,
-    sendDraft
+    sendDraft,
+    sendSetpoint
   } = useSessionStore();
-
-  const dirty = useSessionStore(selectPidDirty);
 
   useEffect(() => {
     void bootstrap();
@@ -118,11 +116,12 @@ export const App = () => {
         <PidEditor
           session={pidSession}
           connected={connection.writable}
-          dirty={dirty}
+          controlMode={control.mode}
           latestReportedPid={latestReportedPid}
+          latestSetpoint={latestSample?.target}
           onSetDraft={setDraftField}
-          onRestore={restoreApplied}
           onReadReported={readLatestReportedPid}
+          onSendSetpoint={sendSetpoint}
           onSend={sendDraft}
         />
       </div>

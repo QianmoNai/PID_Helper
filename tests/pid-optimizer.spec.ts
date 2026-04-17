@@ -4,6 +4,7 @@ import {
   combinePerformanceMetrics,
   detectClosedLoopSettled,
   evaluateClosedLoopResponse,
+  inspectClosedLoopTracking,
   generatePidCandidates,
   inspectClosedLoopSettling,
   isMeaningfulImprovement,
@@ -34,6 +35,35 @@ const buildClosedLoopSamples = (maxTimestamp = 5_000): ParsedSample[] => {
       actual: Number(actual.toFixed(3)),
       input: Number(input.toFixed(3)),
       error: Number((setpoint - actual).toFixed(3)),
+      receivedAt: timestamp + 300
+    });
+  }
+
+  return samples;
+};
+
+const buildTrackingSamples = (maxTimestamp = 5_000): ParsedSample[] => {
+  const observationStartedAt = 1_000;
+  const target = 24;
+  const samples: ParsedSample[] = [];
+
+  for (let timestamp = 500; timestamp <= maxTimestamp; timestamp += 120) {
+    const elapsed = timestamp - observationStartedAt;
+    const actual =
+      elapsed <= 0
+        ? target + 0.12
+        : target + 1.5 * Math.exp(-elapsed / 600) + Math.sin(timestamp / 220) * 0.03;
+    const input =
+      elapsed <= 0
+        ? 0.42
+        : 0.42 + 0.05 * Math.exp(-elapsed / 320) + Math.sin(timestamp / 280) * 0.005;
+
+    samples.push({
+      sampleTimestampMs: timestamp,
+      target,
+      actual: Number(actual.toFixed(3)),
+      input: Number(input.toFixed(3)),
+      error: Number((target - actual).toFixed(3)),
       receivedAt: timestamp + 300
     });
   }
@@ -77,6 +107,18 @@ describe("pid optimizer", () => {
     expect(diagnostics.maxTailError).toBeLessThanOrEqual(diagnostics.acceptableBand);
   });
 
+  it("detects stable target tracking after a PID change without requiring a new step", () => {
+    const diagnostics = inspectClosedLoopTracking({
+      samples: buildTrackingSamples(),
+      observationStartedAt: 1_300,
+      targetSetpoint: 24
+    });
+
+    expect(diagnostics.settled).toBe(true);
+    expect(diagnostics.reason).toBe("steady");
+    expect(diagnostics.maxTailError).toBeLessThanOrEqual(diagnostics.acceptableBand);
+  });
+
   it("generates bounded PID candidates and improvement comparisons", () => {
     const candidates = generatePidCandidates(
       {
@@ -99,6 +141,7 @@ describe("pid optimizer", () => {
       buildOptimizationTargets({
         targetSetpoint: 24,
         maxStepDelta: 6,
+        swarmSize: 4,
         maxRounds: 4
       })
     ).toEqual([18, 24, 30]);
@@ -146,6 +189,7 @@ describe("pid optimizer", () => {
     const config: OptimizationConfig = {
       targetSetpoint: 40,
       maxStepDelta: 10,
+      swarmSize: 4,
       maxRounds: 6
     };
 

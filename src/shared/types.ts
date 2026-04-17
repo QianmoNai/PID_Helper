@@ -100,6 +100,7 @@ export interface PerformanceMetrics {
 export interface OptimizationConfig {
   targetSetpoint: number;
   maxStepDelta: number;
+  swarmSize: number;
   maxRounds: number;
 }
 
