@@ -49,6 +49,28 @@ describe("pid pso", () => {
     expect(candidate.d).toBeLessThan(options.positionBounds.d[1] / 2);
   });
 
+  it("supports mock-friendly positive lower bounds for all PID terms", () => {
+    const options = createDefaultPsoOptions(
+      {
+        p: 1.2,
+        i: 0.35,
+        d: 0.08
+      },
+      4,
+      {
+        p: 0.08,
+        i: 0.015,
+        d: 0.01
+      }
+    );
+
+    expect(options.positionBounds).toEqual({
+      p: [0.08, 4.2],
+      i: [0.015, 1.675],
+      d: [0.01, 0.39]
+    });
+  });
+
   it("updates the particle best score when a better score is recorded", () => {
     const options = createDefaultPsoOptions(
       {

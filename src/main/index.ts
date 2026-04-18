@@ -3,7 +3,13 @@ import { join } from "node:path";
 import { createFileLogger } from "@main/app-logger";
 import { SerialService } from "@main/serial-service";
 import { SettingsRepository } from "@main/settings-repository";
-import type { ControlMode, LogLevel, PidValues, PortConfig } from "@shared/types";
+import type {
+  ApplicationMode,
+  ControlMode,
+  LogLevel,
+  PidValues,
+  PortConfig
+} from "@shared/types";
 
 let mainWindow: BrowserWindow | undefined;
 let traceWindow: BrowserWindow | undefined;
@@ -157,6 +163,9 @@ const createTraceWindow = async (): Promise<void> => {
 
 const registerIpcHandlers = (): void => {
   ipcMain.handle("settings:get", async () => serialService.getSettings());
+  ipcMain.handle("settings:setApplicationMode", async (_event, mode: ApplicationMode) =>
+    settingsRepository.saveApplicationMode(mode)
+  );
   ipcMain.handle("serial:listPorts", async () => serialService.listPorts());
   ipcMain.handle("serial:getSnapshot", async () => serialService.getConnectionSnapshot());
   ipcMain.handle("serial:getControlSnapshot", async () => serialService.getControlSnapshot());

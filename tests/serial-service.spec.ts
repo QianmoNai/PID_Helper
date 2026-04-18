@@ -243,6 +243,39 @@ describe("SerialService", () => {
     await cleanupSettingsDir(settingsPath);
   });
 
+  it("keeps the mock closed-loop tail error small near the target with the default PID", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const samples: ParsedSample[] = [];
+
+    service.on("sample", (sample) => {
+      samples.push(sample);
+    });
+
+    await service.openConnection(mockConfig);
+    await vi.advanceTimersByTimeAsync(260);
+
+    const targetSetpoint = 24;
+    const setpointPromise = service.setSetpoint(targetSetpoint);
+    await vi.advanceTimersByTimeAsync(260);
+    await setpointPromise;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const targetSamples = samples.filter(
+      (sample) => Math.abs(sample.target - targetSetpoint) < 0.001
+    );
+    const tailSamples = targetSamples.slice(-8);
+    const averageTailError =
+      tailSamples.reduce((sum, sample) => sum + Math.abs(sample.target - sample.actual), 0) /
+      tailSamples.length;
+
+    expect(tailSamples).toHaveLength(8);
+    expect(averageTailError).toBeLessThan(0.2);
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
   it("settles the mock open-loop response enough for steady-state based identification", async () => {
     const settingsPath = await createTempSettingsPath();
     const service = new SerialService(new SettingsRepository(settingsPath));

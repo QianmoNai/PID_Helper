@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   buildOptimizationTargets,
+  calculateOptimizationScore,
   combinePerformanceMetrics,
   detectClosedLoopSettled,
   evaluateClosedLoopResponse,
+  getOptimizationScoreWeights,
   inspectClosedLoopTracking,
   generatePidCandidates,
   inspectClosedLoopSettling,
@@ -142,13 +144,14 @@ describe("pid optimizer", () => {
         targetSetpoint: 24,
         maxStepDelta: 6,
         swarmSize: 4,
-        maxRounds: 4
+        maxRounds: 4,
+        scoreProfile: "balanced"
       })
     ).toEqual([18, 24, 30]);
   });
 
-  it("combines performance metrics from multiple test positions", () => {
-    const combined = combinePerformanceMetrics([
+  it("combines performance metrics from multiple test positions using baseline-normalized scores", () => {
+    const baselineMetricsList = [
       {
         itae: 1,
         overshoot: 0.2,
@@ -173,7 +176,11 @@ describe("pid optimizer", () => {
         controlRipple: 0.15,
         score: 2.6
       }
-    ]);
+    ];
+    const combined = combinePerformanceMetrics(baselineMetricsList, {
+      baselineMetricsList,
+      scoreProfile: "balanced"
+    });
 
     expect(combined).toEqual({
       itae: 1.5,
@@ -181,8 +188,48 @@ describe("pid optimizer", () => {
       settlingTimeMs: 900,
       steadyError: 0.4,
       controlRipple: 0.15,
-      score: 2.6
+      score: 1
     });
+  });
+
+  it("provides different score weights for each optimization profile", () => {
+    expect(getOptimizationScoreWeights("balanced")).toEqual({
+      itae: 0.45,
+      overshoot: 0.2,
+      settlingTime: 0.2,
+      steadyError: 0.1,
+      controlRipple: 0.05
+    });
+    expect(getOptimizationScoreWeights("conservative").overshoot).toBeGreaterThan(
+      getOptimizationScoreWeights("balanced").overshoot
+    );
+    expect(getOptimizationScoreWeights("actuator-friendly").controlRipple).toBeGreaterThan(
+      getOptimizationScoreWeights("balanced").controlRipple
+    );
+  });
+
+  it("lets the score profile bias the normalized score toward different response traits", () => {
+    const baseline = {
+      itae: 2,
+      overshoot: 0.2,
+      settlingTimeMs: 1_000,
+      steadyError: 0.2,
+      controlRipple: 0.4,
+      score: 2
+    };
+    const candidate = {
+      itae: 1.6,
+      overshoot: 0.18,
+      settlingTimeMs: 980,
+      steadyError: 0.18,
+      controlRipple: 0.55,
+      score: 1.8
+    };
+
+    expect(calculateOptimizationScore(candidate, baseline, "balanced")).toBeLessThan(1);
+    expect(
+      calculateOptimizationScore(candidate, baseline, "actuator-friendly")
+    ).toBeGreaterThan(calculateOptimizationScore(candidate, baseline, "balanced"));
   });
 
   it("rejects unsafe optimization targets", () => {
@@ -190,7 +237,8 @@ describe("pid optimizer", () => {
       targetSetpoint: 40,
       maxStepDelta: 10,
       swarmSize: 4,
-      maxRounds: 6
+      maxRounds: 6,
+      scoreProfile: "balanced"
     };
 
     expect(validateOptimizationTarget(18, config)).toBe(

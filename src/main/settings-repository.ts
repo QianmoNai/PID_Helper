@@ -1,6 +1,11 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import type { PidValues, PortConfig, StoredSettings } from "@shared/types";
+import type {
+  ApplicationMode,
+  PidValues,
+  PortConfig,
+  StoredSettings
+} from "@shared/types";
 
 export class SettingsRepository {
   constructor(private readonly settingsPath: string) {}
@@ -20,6 +25,10 @@ export class SettingsRepository {
 
   async saveLastAppliedPid(pid: PidValues): Promise<StoredSettings> {
     return this.update({ lastAppliedPid: pid });
+  }
+
+  async saveApplicationMode(mode: ApplicationMode): Promise<StoredSettings> {
+    return this.update({ applicationMode: mode });
   }
 
   async update(partial: Partial<StoredSettings>): Promise<StoredSettings> {

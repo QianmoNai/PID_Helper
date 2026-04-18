@@ -1,7 +1,13 @@
 import { Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import type { ConnectionSnapshot, ParsedSample, ParserStats } from "@shared/types";
+import type {
+  ApplicationMode,
+  ConnectionSnapshot,
+  ParsedSample,
+  ParserStats
+} from "@shared/types";
 
 interface RealtimeChartProps {
+  applicationMode: ApplicationMode;
   connection: ConnectionSnapshot;
   samples: ParsedSample[];
   parserStats: ParserStats;
@@ -12,11 +18,24 @@ const formatTime = (timestamp?: number): string =>
   timestamp ? new Date(timestamp).toLocaleTimeString("zh-CN", { hour12: false }) : "--:--:--";
 
 export const RealtimeChart = ({
+  applicationMode,
   connection,
   samples,
   parserStats,
   latestSample
 }: RealtimeChartProps) => {
+  const targetLabel = applicationMode === "speed-loop" ? "速度目标值" : "位置目标值";
+  const actualLabel = applicationMode === "speed-loop" ? "速度实际值" : "位置实际值";
+  const chartTitle = `${targetLabel} / ${actualLabel} / 输入 / 误差`;
+  const emptyHint =
+    applicationMode === "speed-loop"
+      ? "打开串口后，图表会以 100ms 固定刷新显示最近 30 秒速度环窗口。"
+      : "打开串口后，图表会以 100ms 固定刷新显示最近 30 秒位置环窗口。";
+  const inlineHint =
+    applicationMode === "speed-loop"
+      ? "图表显示速度目标值、速度实际值、输入、误差四条曲线；异常帧仅计数，不会映射为可视化数据。"
+      : "图表显示位置目标值、位置实际值、输入、误差四条曲线；异常帧仅计数，不会映射为可视化数据。";
+
   const chartData = samples.map((sample) => ({
     time: formatTime(sample.receivedAt),
     target: sample.target,
@@ -30,7 +49,7 @@ export const RealtimeChart = ({
       <div className="panel-heading">
         <div>
           <p className="eyebrow">Realtime Control Plotting</p>
-          <h2>目标值 / 实际值 / 输入 / 误差</h2>
+          <h2>{chartTitle}</h2>
         </div>
         <div className="meta-stack">
           <span>最新采样 {formatTime(latestSample?.receivedAt)}</span>
@@ -101,14 +120,12 @@ export const RealtimeChart = ({
         ) : (
           <div className="chart-empty">
             <p>尚未收到反馈样本。</p>
-            <span>打开串口后，图表会以 100ms 固定刷新显示最近 30 秒窗口。</span>
+            <span>{emptyHint}</span>
           </div>
         )}
       </div>
 
-      <p className="inline-hint">
-        图表显示 target、actual、input、error 四条曲线；异常帧仅计数，不会映射为可视化数据。
-      </p>
+      <p className="inline-hint">{inlineHint}</p>
     </section>
   );
 };

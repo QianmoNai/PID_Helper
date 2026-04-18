@@ -1,5 +1,11 @@
 import type { PidValues } from "@shared/types";
 
+export interface PsoMinimumPid {
+  p?: number;
+  i?: number;
+  d?: number;
+}
+
 export interface PidBounds {
   p: [number, number];
   i: [number, number];
@@ -72,10 +78,22 @@ const createInitializationBounds = (
   };
 };
 
-const createPositionBounds = (seedPid: PidValues): PidBounds => ({
-  p: [0, Number(Math.max(seedPid.p * 2.5 + 1.2, 1.2).toFixed(3))],
-  i: [0, Number(Math.max(seedPid.i * 2.5 + 0.8, 0.8).toFixed(3))],
-  d: [0, Number(Math.max(seedPid.d * 3 + 0.15, 0.15).toFixed(3))]
+const createPositionBounds = (
+  seedPid: PidValues,
+  minimumPid: PsoMinimumPid = {}
+): PidBounds => ({
+  p: [
+    Number((minimumPid.p ?? 0).toFixed(3)),
+    Number(Math.max(seedPid.p * 2.5 + 1.2, (minimumPid.p ?? 0) + 1.2).toFixed(3))
+  ],
+  i: [
+    Number((minimumPid.i ?? 0).toFixed(3)),
+    Number(Math.max(seedPid.i * 2.5 + 0.8, (minimumPid.i ?? 0) + 0.8).toFixed(3))
+  ],
+  d: [
+    Number((minimumPid.d ?? 0).toFixed(3)),
+    Number(Math.max(seedPid.d * 3 + 0.15, (minimumPid.d ?? 0) + 0.15).toFixed(3))
+  ]
 });
 
 const createVelocityBounds = (bounds: PidBounds): PidBounds => {
@@ -94,9 +112,10 @@ const createVelocityBounds = (bounds: PidBounds): PidBounds => {
 
 export const createDefaultPsoOptions = (
   seedPid: PidValues,
-  swarmSize: number
+  swarmSize: number,
+  minimumPid: PsoMinimumPid = {}
 ): PsoOptions => {
-  const positionBounds = createPositionBounds(seedPid);
+  const positionBounds = createPositionBounds(seedPid, minimumPid);
 
   return {
     swarmSize,

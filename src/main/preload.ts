@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type {
+  ApplicationMode,
   CommandWriteResult,
   ConnectionSnapshot,
   ControlMode,
@@ -30,6 +31,8 @@ const wrapSubscription = <T>(
 const api = {
   listPorts: (): Promise<SerialPortOption[]> => ipcRenderer.invoke("serial:listPorts"),
   getSettings: (): Promise<StoredSettings> => ipcRenderer.invoke("settings:get"),
+  setApplicationMode: (mode: ApplicationMode): Promise<StoredSettings> =>
+    ipcRenderer.invoke("settings:setApplicationMode", mode),
   openConnection: (config: PortConfig): Promise<ConnectionSnapshot> =>
     ipcRenderer.invoke("serial:open", config),
   closeConnection: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:close"),

@@ -95,6 +95,11 @@ class MockPortSession implements PortSession {
   private static readonly openLoopDelayFrames = 2;
   private static readonly closedLoopDelayFrames = 2;
   private static readonly closedLoopPlantScale = 48;
+  private static readonly closedLoopActuatorDeadzone = 0.03;
+  private static readonly closedLoopFeedforwardGain = 1;
+  private static readonly closedLoopFeedforwardOffset =
+    MockPortSession.closedLoopActuatorDeadzone;
+  private static readonly closedLoopDerivativeFilterAlpha = 0.28;
   private readonly interval: NodeJS.Timeout;
   private open = true;
   private cursor = 0;
@@ -108,6 +113,7 @@ class MockPortSession implements PortSession {
     this.closedLoopSetpoint / MockPortSession.closedLoopPlantScale;
   private closedLoopIntegral = 0;
   private previousClosedLoopError = 0;
+  private filteredClosedLoopDerivative = 0;
   private feedbackTimestampMs = 0;
   private pidValues: PidValues = {
     p: 1.2,
@@ -168,29 +174,38 @@ class MockPortSession implements PortSession {
   private buildClosedLoopFrame(): Buffer {
     const dtSeconds = MockPortSession.feedbackIntervalMs / 1000;
     const measurementNoise =
-      Math.sin(this.cursor / 3) * 0.11 + Math.sin(this.cursor / 9) * 0.05;
+      Math.sin(this.cursor / 3) * 0.045 + Math.sin(this.cursor / 9) * 0.02;
     const measuredActual = Math.max(0, this.closedLoopActual + measurementNoise);
     const error = this.closedLoopSetpoint - measuredActual;
     this.closedLoopIntegral = Math.min(
       120,
-      Math.max(-120, this.closedLoopIntegral + error * dtSeconds)
+      Math.max(-120, this.closedLoopIntegral * 0.998 + error * dtSeconds)
     );
     const derivative = (error - this.previousClosedLoopError) / dtSeconds;
+    this.filteredClosedLoopDerivative +=
+      (derivative - this.filteredClosedLoopDerivative) *
+      MockPortSession.closedLoopDerivativeFilterAlpha;
     this.previousClosedLoopError = error;
 
     const feedforward = clampOutput(
-      this.closedLoopSetpoint / MockPortSession.closedLoopPlantScale
+      (this.closedLoopSetpoint / MockPortSession.closedLoopPlantScale) *
+        MockPortSession.closedLoopFeedforwardGain +
+        MockPortSession.closedLoopFeedforwardOffset
     );
-    const pTerm = this.pidValues.p * error * 0.032;
-    const iTerm = this.pidValues.i * this.closedLoopIntegral * 0.012;
-    const dTerm = this.pidValues.d * derivative * 0.004;
-    const input = Math.min(1, Math.max(0, feedforward + pTerm + iTerm + dTerm));
+    const pTerm = this.pidValues.p * error * 0.0065;
+    const iTerm = this.pidValues.i * this.closedLoopIntegral * 0.0022;
+    const dTerm = this.pidValues.d * this.filteredClosedLoopDerivative * 0.00012;
+    const commandInput = Math.min(1, Math.max(0, feedforward + pTerm + iTerm + dTerm));
+    const effectiveInput = Math.max(
+      0,
+      commandInput - MockPortSession.closedLoopActuatorDeadzone
+    );
 
     this.delayedClosedLoopInputs = [
       ...this.delayedClosedLoopInputs.slice(1),
-      input
+      effectiveInput
     ];
-    const delayedInput = this.delayedClosedLoopInputs[0] ?? input;
+    const delayedInput = this.delayedClosedLoopInputs[0] ?? effectiveInput;
     this.closedLoopActuator += (delayedInput - this.closedLoopActuator) * 0.42;
 
     const plantTarget =
@@ -209,7 +224,7 @@ class MockPortSession implements PortSession {
         this.feedbackTimestampMs.toFixed(0),
         measuredActual.toFixed(3),
         this.closedLoopSetpoint.toFixed(3),
-        input.toFixed(3),
+        effectiveInput.toFixed(3),
         error.toFixed(3),
         this.pidValues.p.toFixed(3),
         this.pidValues.i.toFixed(3),
@@ -277,6 +292,7 @@ class MockPortSession implements PortSession {
         this.closedLoopSetpoint / MockPortSession.closedLoopPlantScale
       );
       this.previousClosedLoopError = 0;
+      this.filteredClosedLoopDerivative = 0;
       this.delayedOpenLoopOutputs = Array.from(
         { length: MockPortSession.openLoopDelayFrames + 1 },
         () => 0

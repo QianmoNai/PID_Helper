@@ -17,6 +17,7 @@ export const App = () => {
   const {
     bootstrapped,
     bootstrapError,
+    applicationMode,
     ports,
     connectionConfig,
     connection,
@@ -40,9 +41,11 @@ export const App = () => {
     stopOpenLoopOutput,
     restoreClosedLoop,
     runAutoIdentification,
+    runClosedLoopStepTest,
     setOptimizationField,
     runClosedLoopOptimization,
     stopClosedLoopOptimization,
+    setApplicationMode,
     setConnectionField,
     openConnection,
     closeConnection,
@@ -52,6 +55,10 @@ export const App = () => {
     sendDraft,
     sendSetpoint
   } = useSessionStore();
+
+  const applicationModeLabel =
+    applicationMode === "speed-loop" ? "速度环" : "位置环";
+  const bannerTitle = `PID 串口调参助手 · ${applicationModeLabel}`;
 
   useEffect(() => {
     void bootstrap();
@@ -71,7 +78,7 @@ export const App = () => {
   return (
     <main className="app-shell">
       <StatusBanner
-        title="PID 串口调参助手"
+        title={bannerTitle}
         description={bootstrapError ?? statusHint}
       />
 
@@ -90,13 +97,29 @@ export const App = () => {
         />
 
         <RealtimeChart
+          applicationMode={applicationMode}
           connection={connection}
           samples={displayedSamples}
           parserStats={parserStats}
           latestSample={latestSample}
         />
 
+        <PidEditor
+          applicationMode={applicationMode}
+          session={pidSession}
+          connected={connection.writable}
+          controlMode={control.mode}
+          latestReportedPid={latestReportedPid}
+          latestSetpoint={latestSample?.target}
+          onSetApplicationMode={setApplicationMode}
+          onSetDraft={setDraftField}
+          onReadReported={readLatestReportedPid}
+          onSendSetpoint={sendSetpoint}
+          onSend={sendDraft}
+        />
+
         <IdentificationPrepPanel
+          applicationMode={applicationMode}
           connected={connection.writable}
           control={control}
           draftOutput={openLoopDraft}
@@ -109,20 +132,9 @@ export const App = () => {
           onStopOutput={stopOpenLoopOutput}
           onRestoreClosedLoop={restoreClosedLoop}
           onRunAutoIdentification={runAutoIdentification}
+          onRunClosedLoopStepTest={runClosedLoopStepTest}
           onRunClosedLoopOptimization={runClosedLoopOptimization}
           onStopClosedLoopOptimization={stopClosedLoopOptimization}
-        />
-
-        <PidEditor
-          session={pidSession}
-          connected={connection.writable}
-          controlMode={control.mode}
-          latestReportedPid={latestReportedPid}
-          latestSetpoint={latestSample?.target}
-          onSetDraft={setDraftField}
-          onReadReported={readLatestReportedPid}
-          onSendSetpoint={sendSetpoint}
-          onSend={sendDraft}
         />
       </div>
     </main>

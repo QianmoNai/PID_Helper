@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
-import type { ControlMode, PidSessionState, PidValues } from "@shared/types";
+import type {
+  ApplicationMode,
+  ControlMode,
+  PidSessionState,
+  PidValues
+} from "@shared/types";
 
 interface PidEditorProps {
+  applicationMode: ApplicationMode;
   session: PidSessionState;
   connected: boolean;
   controlMode: ControlMode;
   latestReportedPid?: PidValues;
   latestSetpoint?: number;
+  onSetApplicationMode(mode: ApplicationMode): Promise<void>;
   onSetDraft(field: keyof PidValues, value: number): void;
   onReadReported(): void;
   onSendSetpoint(value: number): Promise<void>;
@@ -24,11 +31,13 @@ const sliderBoundsFor = (value: number): { min: number; max: number } => {
 };
 
 export const PidEditor = ({
+  applicationMode,
   session,
   connected,
   controlMode,
   latestReportedPid,
   latestSetpoint,
+  onSetApplicationMode,
   onSetDraft,
   onReadReported,
   onSendSetpoint,
@@ -36,6 +45,23 @@ export const PidEditor = ({
 }: PidEditorProps) => {
   const [draftSetpoint, setDraftSetpoint] = useState(latestSetpoint ?? 0);
   const [setpointSending, setSetpointSending] = useState(false);
+  const setpointLabel = applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标值 SP";
+  const setpointControlLabel =
+    applicationMode === "speed-loop" ? "速度目标控制" : "位置目标控制";
+  const setpointControlState =
+    controlMode === "closed"
+      ? applicationMode === "speed-loop"
+        ? "闭环可调速度目标"
+        : "闭环可调位置目标"
+      : "开环不可调";
+  const setpointButtonLabel =
+    applicationMode === "speed-loop" ? "下发速度目标" : "下发位置目标";
+  const setpointSendingLabel =
+    applicationMode === "speed-loop" ? "速度目标发送中..." : "位置目标发送中...";
+  const feedbackHint =
+    applicationMode === "speed-loop"
+      ? "PID 编辑不会自动写串口，只有点击“修改参数”才会发送；速度目标值需要单独下发。"
+      : "PID 编辑不会自动写串口，只有点击“修改参数”才会发送；位置目标值需要单独下发。";
 
   useEffect(() => {
     if (typeof latestSetpoint === "number" && Number.isFinite(latestSetpoint)) {
@@ -53,6 +79,22 @@ export const PidEditor = ({
         <div className={`send-pill status-${session.sendState.status}`}>
           {session.sendState.status}
         </div>
+      </div>
+
+      <div className="field-grid">
+        <label className="field">
+          <span>应用背景</span>
+          <select
+            className="number-input"
+            value={applicationMode}
+            onChange={(event) =>
+              void onSetApplicationMode(event.target.value as ApplicationMode)
+            }
+          >
+            <option value="speed-loop">速度环 PID 调节模式</option>
+            <option value="position-loop">位置环 PID 调节模式</option>
+          </select>
+        </label>
       </div>
 
       <div className="pid-grid">
@@ -98,7 +140,7 @@ export const PidEditor = ({
 
       <div className="field-grid">
         <label className="field">
-          <span>目标值 SP</span>
+          <span>{setpointLabel}</span>
           <input
             className="number-input"
             type="number"
@@ -107,24 +149,21 @@ export const PidEditor = ({
             onChange={(event) => setDraftSetpoint(Number(event.target.value))}
           />
         </label>
-        <div className="metric-card">
-          <span>当前目标值</span>
-          <strong>
-            {typeof latestSetpoint === "number" ? latestSetpoint.toFixed(3) : "--"}
-          </strong>
-        </div>
-        <div className="metric-card">
-          <span>目标值控制</span>
-          <strong>{controlMode === "closed" ? "闭环可调" : "开环不可调"}</strong>
-        </div>
+        <label className="field">
+          <span>{setpointControlLabel}</span>
+          <input
+            className="number-input"
+            type="text"
+            value={setpointControlState}
+            readOnly
+          />
+        </label>
       </div>
 
       <div className="send-feedback">
         <strong>{session.sendState.message}</strong>
         <span>
-          {connected
-            ? "PID 编辑不会自动写串口，只有点击“修改参数”才会发送。"
-            : "当前不可写，发送按钮会保持禁用。"}
+          {connected ? feedbackHint : "当前不可写，发送按钮会保持禁用。"}
         </span>
         <span>
           {latestReportedPid
@@ -151,7 +190,7 @@ export const PidEditor = ({
           }}
           disabled={!connected || controlMode !== "closed" || setpointSending}
         >
-          {setpointSending ? "目标值发送中..." : "下发目标值"}
+          {setpointSending ? setpointSendingLabel : setpointButtonLabel}
         </button>
         <button
           className="primary-button"

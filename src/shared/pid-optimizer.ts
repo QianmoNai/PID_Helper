@@ -1,7 +1,10 @@
 import type {
   OptimizationConfig,
+  OptimizationScoreProfile,
+  OptimizationScoreWeights,
   ParsedSample,
   PerformanceMetrics,
+  StepResponseMetrics,
   PidValues
 } from "@shared/types";
 
@@ -24,6 +27,11 @@ interface ClosedLoopTrackingInput {
   targetSetpoint: number;
   tailDurationMs?: number;
   warmupMs?: number;
+}
+
+interface CombineMetricsOptions {
+  baselineMetricsList?: PerformanceMetrics[];
+  scoreProfile?: OptimizationScoreProfile;
 }
 
 export interface ClosedLoopSettledDiagnostics {
@@ -72,6 +80,137 @@ const average = (values: number[]): number =>
 
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
+
+const scoreProfileDefinitions: Record<
+  OptimizationScoreProfile,
+  {
+    label: string;
+    description: string;
+    weights: OptimizationScoreWeights;
+  }
+> = {
+  balanced: {
+    label: "平衡型",
+    description: "优先兼顾综合误差、超调和调节时间，适合大多数首次试跑场景。",
+    weights: {
+      itae: 0.45,
+      overshoot: 0.2,
+      settlingTime: 0.2,
+      steadyError: 0.1,
+      controlRipple: 0.05
+    }
+  },
+  conservative: {
+    label: "保守型",
+    description: "更强调压制超调和振荡，适合希望响应更稳、更不冒进的场景。",
+    weights: {
+      itae: 0.35,
+      overshoot: 0.3,
+      settlingTime: 0.15,
+      steadyError: 0.1,
+      controlRipple: 0.1
+    }
+  },
+  "actuator-friendly": {
+    label: "执行器保护型",
+    description: "更关注控制输出抖动和执行器负担，适合现场设备不希望频繁大动作的场景。",
+    weights: {
+      itae: 0.3,
+      overshoot: 0.2,
+      settlingTime: 0.15,
+      steadyError: 0.1,
+      controlRipple: 0.25
+    }
+  }
+};
+
+const normalizationFloors = {
+  itae: 0.05,
+  overshoot: 0.02,
+  settlingTimeMs: 100,
+  steadyError: 0.02,
+  controlRipple: 0.02
+} as const;
+
+const normalizeAgainstBaseline = (
+  candidateValue: number,
+  baselineValue: number,
+  floor: number
+): number => (candidateValue + floor) / (baselineValue + floor);
+
+export const listOptimizationScoreProfiles = (): Array<{
+  value: OptimizationScoreProfile;
+  label: string;
+  description: string;
+}> =>
+  (Object.entries(scoreProfileDefinitions) as Array<
+    [
+      OptimizationScoreProfile,
+      {
+        label: string;
+        description: string;
+        weights: OptimizationScoreWeights;
+      }
+    ]
+  >).map(([value, definition]) => ({
+    value,
+    label: definition.label,
+    description: definition.description
+  }));
+
+export const getOptimizationScoreProfileLabel = (
+  profile: OptimizationScoreProfile
+): string => scoreProfileDefinitions[profile].label;
+
+export const getOptimizationScoreProfileDescription = (
+  profile: OptimizationScoreProfile
+): string => scoreProfileDefinitions[profile].description;
+
+export const getOptimizationScoreWeights = (
+  profile: OptimizationScoreProfile
+): OptimizationScoreWeights => scoreProfileDefinitions[profile].weights;
+
+export const calculateOptimizationScore = (
+  metrics: PerformanceMetrics,
+  baselineMetrics: PerformanceMetrics,
+  scoreProfile: OptimizationScoreProfile
+): number => {
+  const weights = getOptimizationScoreWeights(scoreProfile);
+
+  const score =
+    normalizeAgainstBaseline(
+      metrics.itae,
+      baselineMetrics.itae,
+      normalizationFloors.itae
+    ) *
+      weights.itae +
+    normalizeAgainstBaseline(
+      metrics.overshoot,
+      baselineMetrics.overshoot,
+      normalizationFloors.overshoot
+    ) *
+      weights.overshoot +
+    normalizeAgainstBaseline(
+      metrics.settlingTimeMs,
+      baselineMetrics.settlingTimeMs,
+      normalizationFloors.settlingTimeMs
+    ) *
+      weights.settlingTime +
+    normalizeAgainstBaseline(
+      metrics.steadyError,
+      baselineMetrics.steadyError,
+      normalizationFloors.steadyError
+    ) *
+      weights.steadyError +
+    normalizeAgainstBaseline(
+      metrics.controlRipple,
+      baselineMetrics.controlRipple,
+      normalizationFloors.controlRipple
+    ) *
+      weights.controlRipple;
+
+  return Number(score.toFixed(4));
+};
 
 const compareByTime = (
   left: ParsedSample,
@@ -365,6 +504,34 @@ export const evaluateClosedLoopResponse = ({
   baselineDurationMs = 500,
   tailDurationMs = 900
 }: ClosedLoopInput): PerformanceMetrics => {
+  const metrics = evaluateStepResponseMetrics({
+    samples,
+    stepStartedAt,
+    targetSetpoint,
+    baselineDurationMs,
+    tailDurationMs
+  });
+
+  const score =
+    metrics.itae +
+    metrics.overshoot * 0.8 +
+    (metrics.settlingTimeMs / 1000) * 0.6 +
+    metrics.steadyError * 0.4 +
+    metrics.controlRipple * 0.2;
+
+  return {
+    ...metrics,
+    score: Number(score.toFixed(4))
+  };
+};
+
+export const evaluateStepResponseMetrics = ({
+  samples,
+  stepStartedAt,
+  targetSetpoint,
+  baselineDurationMs = 500,
+  tailDurationMs = 900
+}: ClosedLoopInput): StepResponseMetrics => {
   const timeDomain = resolveTimeDomain(samples, stepStartedAt, baselineDurationMs);
   const relevant = samples
     .filter(
@@ -449,32 +616,64 @@ export const evaluateClosedLoopResponse = ({
   const tailInputs = tailSamples.map((sample) => sample.input);
   const controlRipple = Math.max(...tailInputs) - Math.min(...tailInputs);
 
-  const score =
-    itae +
-    overshoot * 0.8 +
-    (settlingTimeMs / 1000) * 0.6 +
-    steadyError * 0.4 +
-    controlRipple * 0.2;
-
   return {
     itae: Number(itae.toFixed(4)),
     overshoot: Number(overshoot.toFixed(4)),
     settlingTimeMs: Number(settlingTimeMs.toFixed(0)),
     steadyError: Number(steadyError.toFixed(4)),
-    controlRipple: Number(controlRipple.toFixed(4)),
-    score: Number(score.toFixed(4))
+    controlRipple: Number(controlRipple.toFixed(4))
+  };
+};
+
+export const summarizeStepResponseMetrics = (
+  metricsList: StepResponseMetrics[]
+): StepResponseMetrics => {
+  if (metricsList.length === 0) {
+    throw new Error("没有可汇总的阶跃响应指标");
+  }
+
+  const averageMetric = (
+    selector: (metrics: StepResponseMetrics) => number
+  ): number => metricsList.reduce((sum, metrics) => sum + selector(metrics), 0) / metricsList.length;
+
+  return {
+    itae: Number(averageMetric((metrics) => metrics.itae).toFixed(4)),
+    overshoot: Number(averageMetric((metrics) => metrics.overshoot).toFixed(4)),
+    settlingTimeMs: Number(averageMetric((metrics) => metrics.settlingTimeMs).toFixed(0)),
+    steadyError: Number(averageMetric((metrics) => metrics.steadyError).toFixed(4)),
+    controlRipple: Number(averageMetric((metrics) => metrics.controlRipple).toFixed(4))
   };
 };
 
 export const combinePerformanceMetrics = (
-  metricsList: PerformanceMetrics[]
+  metricsList: PerformanceMetrics[],
+  {
+    baselineMetricsList,
+    scoreProfile = "balanced"
+  }: CombineMetricsOptions = {}
 ): PerformanceMetrics => {
   if (metricsList.length === 0) {
     throw new Error("没有可合并的闭环性能指标");
   }
 
-  const averageMetric = (selector: (metrics: PerformanceMetrics) => number): number =>
-    metricsList.reduce((sum, metrics) => sum + selector(metrics), 0) / metricsList.length;
+  const averageMetric = (
+    selector: (metrics: PerformanceMetrics, index: number) => number
+  ): number =>
+    metricsList.reduce((sum, metrics, index) => sum + selector(metrics, index), 0) /
+    metricsList.length;
+
+  const score =
+    baselineMetricsList && baselineMetricsList.length === metricsList.length
+      ? Number(
+          averageMetric((metrics, index) =>
+            calculateOptimizationScore(
+              metrics,
+              baselineMetricsList[index]!,
+              scoreProfile
+            )
+          ).toFixed(4)
+        )
+      : Number(averageMetric((metrics) => metrics.score).toFixed(4));
 
   return {
     itae: Number(averageMetric((metrics) => metrics.itae).toFixed(4)),
@@ -482,7 +681,7 @@ export const combinePerformanceMetrics = (
     settlingTimeMs: Number(averageMetric((metrics) => metrics.settlingTimeMs).toFixed(0)),
     steadyError: Number(averageMetric((metrics) => metrics.steadyError).toFixed(4)),
     controlRipple: Number(averageMetric((metrics) => metrics.controlRipple).toFixed(4)),
-    score: Number(averageMetric((metrics) => metrics.score).toFixed(4))
+    score
   };
 };
 

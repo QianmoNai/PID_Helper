@@ -43,6 +43,8 @@ export interface ParserStats {
   discardedBytes: number;
 }
 
+export type ApplicationMode = "speed-loop" | "position-loop";
+
 export type ControlMode = "closed" | "open";
 
 export interface ControlSnapshot {
@@ -80,6 +82,7 @@ export interface IdentificationSession {
 export type OptimizationStatus =
   | "idle"
   | "preparing"
+  | "step-testing"
   | "baseline"
   | "trial"
   | "evaluating"
@@ -97,11 +100,33 @@ export interface PerformanceMetrics {
   score: number;
 }
 
+export interface StepResponseMetrics {
+  itae: number;
+  overshoot: number;
+  settlingTimeMs: number;
+  steadyError: number;
+  controlRipple: number;
+}
+
+export type OptimizationScoreProfile =
+  | "balanced"
+  | "conservative"
+  | "actuator-friendly";
+
+export interface OptimizationScoreWeights {
+  itae: number;
+  overshoot: number;
+  settlingTime: number;
+  steadyError: number;
+  controlRipple: number;
+}
+
 export interface OptimizationConfig {
   targetSetpoint: number;
   maxStepDelta: number;
   swarmSize: number;
   maxRounds: number;
+  scoreProfile: OptimizationScoreProfile;
 }
 
 export interface OptimizationTrialResult {
@@ -120,14 +145,31 @@ export interface OptimizationResult {
   acceptedTrials: number;
 }
 
+export interface StepResponsePointResult {
+  label: string;
+  targetSetpoint: number;
+  metrics: StepResponseMetrics;
+}
+
+export interface StepResponseTestResult {
+  centerSetpoint: number;
+  targets: [number, number, number];
+  pid: PidValues;
+  points: StepResponsePointResult[];
+  summaryMetrics: StepResponseMetrics;
+  updatedAt?: number;
+}
+
 export interface OptimizationSession {
   status: OptimizationStatus;
+  activeTask?: "step-test" | "optimization";
   message: string;
   config: OptimizationConfig;
   baselineSetpoint?: number;
   round: number;
   result?: OptimizationResult;
   latestTrial?: OptimizationTrialResult;
+  stepTest?: StepResponseTestResult;
   updatedAt?: number;
 }
 
@@ -159,6 +201,7 @@ export interface PidWriteResult extends CommandWriteResult {}
 export interface StoredSettings {
   recentConnection?: PortConfig;
   lastAppliedPid?: PidValues;
+  applicationMode?: ApplicationMode;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
