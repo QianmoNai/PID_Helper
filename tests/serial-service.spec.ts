@@ -2,12 +2,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { buildProtocolFrame } from "@main/protocol-frame";
 import { SerialService } from "@main/serial-service";
 import { MOCK_PORT_PATH } from "@shared/constants";
 import { SettingsRepository } from "@main/settings-repository";
 import { detectStepSteadyState } from "@shared/pid-identification";
 import type { ParsedSample, PortConfig } from "@shared/types";
+import { parseControlCommandFrame } from "@shared/control-protocol";
+import { buildAckFrame, buildTelemetryFrame } from "@shared/float-protocol";
 
 const mockConfig: PortConfig = {
   path: MOCK_PORT_PATH,
@@ -80,7 +81,7 @@ describe("SerialService", () => {
       config: mockConfig,
       close: async () => undefined,
       write: async () => {
-        service.handleData(buildProtocolFrame("ACK;PID"));
+        service.handleData(buildAckFrame("PID"));
       },
       isOpen: () => true
     };
@@ -95,6 +96,150 @@ describe("SerialService", () => {
       ok: true,
       message: "设备已确认 PID 参数"
     });
+
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("ignores an ACK with the wrong sequence until the matching ACK arrives", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      activeSession: {
+        config: PortConfig;
+        close(): Promise<void>;
+        write(data: Buffer): Promise<void>;
+        isOpen(): boolean;
+      };
+      handleData(chunk: Buffer): void;
+    };
+
+    service.activeSession = {
+      config: mockConfig,
+      close: async () => undefined,
+      write: async () => {
+        service.handleData(buildAckFrame("PID", true, 0, 99));
+        service.handleData(buildAckFrame("PID", true, 0, 0));
+      },
+      isOpen: () => true
+    };
+
+    await expect(
+      service.writePid({
+        p: 1.2,
+        i: 0.4,
+        d: 0.08
+      })
+    ).resolves.toMatchObject({
+      ok: true,
+      message: "设备已确认 PID 参数"
+    });
+
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("sends PID writes with the fixed-header float32 control protocol", async () => {
+    const settingsPath = await createTempSettingsPath();
+    let capturedWrite: Buffer | undefined;
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      activeSession: {
+        config: PortConfig;
+        close(): Promise<void>;
+        write(data: Buffer): Promise<void>;
+        isOpen(): boolean;
+      };
+      handleData(chunk: Buffer): void;
+    };
+
+    service.activeSession = {
+      config: mockConfig,
+      close: async () => undefined,
+      write: async (data: Buffer) => {
+        capturedWrite = Buffer.from(data);
+        service.handleData(buildAckFrame("PID"));
+      },
+      isOpen: () => true
+    };
+
+    await service.writePid({
+      p: 1.2345,
+      i: 0.0678,
+      d: 0.0091
+    });
+
+    const parsed = parseControlCommandFrame(capturedWrite ?? Buffer.alloc(0));
+    expect(parsed).toMatchObject({
+      command: "PID",
+      sequence: 0
+    });
+    expect(parsed?.args[0]).toBeCloseTo(1.2345, 6);
+    expect(parsed?.args[1]).toBeCloseTo(0.0678, 6);
+    expect(parsed?.args[2]).toBeCloseTo(0.0091, 6);
+
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("stores parsed RX traces as feedback data and response data", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      handleData(chunk: Buffer): void;
+    };
+
+    service.handleData(buildTelemetryFrame([1234, 11.75, 12.5, 0.375, 0.75, 1.2, 0.35, 0.08]));
+    service.handleData(buildAckFrame("MODE", true, 1, 3));
+
+    const history = service.getTraceHistory();
+    expect(history[0]).toMatchObject({
+      direction: "rx",
+      label: "反馈数据"
+    });
+    expect(history[0]?.text).toContain("timestamp_ms: 1234");
+    expect(history[0]?.text).toContain("actual: 11.750");
+
+    expect(history[1]).toMatchObject({
+      direction: "rx",
+      label: "回应数据"
+    });
+    expect(history[1]?.text).toContain("command: MODE");
+    expect(history[1]?.text).toContain("seq: 3");
+
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("stores parsed TX traces instead of escaped command bytes", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      activeSession: {
+        config: PortConfig;
+        close(): Promise<void>;
+        write(data: Buffer): Promise<void>;
+        isOpen(): boolean;
+      };
+      handleData(chunk: Buffer): void;
+    };
+
+    service.activeSession = {
+      config: mockConfig,
+      close: async () => undefined,
+      write: async () => {
+        service.handleData(buildAckFrame("PID", true, 0, 0));
+      },
+      isOpen: () => true
+    };
+
+    await service.writePid({
+      p: 1.2345,
+      i: 0.0678,
+      d: 0.0091
+    });
+
+    const history = service.getTraceHistory();
+    expect(history[0]).toMatchObject({
+      direction: "tx",
+      label: "TX PID"
+    });
+    expect(history[0]?.text).toContain("command: PID");
+    expect(history[0]?.text).toContain("seq: 0");
+    expect(history[0]?.text).toContain("p: 1.234500");
+    expect(history[0]?.text).not.toContain("\\xAA");
 
     await cleanupSettingsDir(settingsPath);
   });

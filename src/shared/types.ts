@@ -211,6 +211,14 @@ export interface LogStatus {
   directoryPath: string;
 }
 
+export interface LogFileSnapshot {
+  filePath: string;
+  content: string;
+  byteLength: number;
+  lineCount: number;
+  updatedAt?: number;
+}
+
 export interface PidSendState {
   status: "idle" | "sending" | "success" | "failed";
   message: string;
@@ -235,12 +243,15 @@ export interface FeedbackFrameData {
   actual: number;
   input: number;
   error: number;
-  reportedPid: PidValues;
+  reportedPid?: PidValues;
 }
 
 export interface AckFrameData {
   kind: "ack";
   command: string;
+  ok: boolean;
+  value: number;
+  sequence: number;
 }
 
 export interface ParserPushResult {

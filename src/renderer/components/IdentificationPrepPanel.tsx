@@ -95,8 +95,7 @@ export const IdentificationPrepPanel = ({
   const baselineLabel = applicationMode === "speed-loop" ? "基线 SP" : "基线位置 SP";
   const optimizeButtonLabel =
     applicationMode === "speed-loop" ? "速度环自动优化" : "位置环自动优化";
-  const stepTestButtonLabel =
-    applicationMode === "speed-loop" ? "四段阶跃响应测试" : "四段阶跃响应测试";
+  const stepTestButtonLabel = "阶跃响应测试";
   const stepTestRunning =
     optimization.activeTask === "step-test" && optimizationBusy(optimization.status);
   const optimizationRunningNow =
@@ -117,8 +116,8 @@ export const IdentificationPrepPanel = ({
     optimization.activeTask === "step-test"
       ? optimization.message
       : optimization.stepTest
-        ? "最近一次四段阶跃响应测试结果如下。"
-        : "等待执行四段阶跃响应测试。";
+        ? "最近一次阶跃响应测试结果如下。"
+        : "等待执行阶跃响应测试。";
   const optimizationMessage =
     optimization.activeTask === "optimization"
       ? optimization.message
@@ -376,7 +375,7 @@ export const IdentificationPrepPanel = ({
 
           <div className="button-row">
             <button
-              className="secondary-button"
+              className="primary-button"
               onClick={() => void onRunClosedLoopStepTest()}
               disabled={
                 !connected || control.mode !== "closed" || optimizationBusy(optimization.status)

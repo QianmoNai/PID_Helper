@@ -1,7 +1,9 @@
 import { useEffect } from "react";
+import { ChartWindow } from "@renderer/components/ChartWindow";
 import { ConnectionPanel } from "@renderer/components/ConnectionPanel";
 import { DataStreamWindow } from "@renderer/components/DataStreamWindow";
 import { IdentificationPrepPanel } from "@renderer/components/IdentificationPrepPanel";
+import { LogWindow } from "@renderer/components/LogWindow";
 import { PidEditor } from "@renderer/components/PidEditor";
 import { RealtimeChart } from "@renderer/components/RealtimeChart";
 import { StatusBanner } from "@renderer/components/StatusBanner";
@@ -12,6 +14,14 @@ export const App = () => {
 
   if (view === "trace") {
     return <DataStreamWindow />;
+  }
+
+  if (view === "chart") {
+    return <ChartWindow />;
+  }
+
+  if (view === "logs") {
+    return <LogWindow />;
   }
 
   const {
@@ -33,8 +43,9 @@ export const App = () => {
     statusHint,
     bootstrap,
     refreshPorts,
+    openChartWindow,
     openTraceWindow,
-    openLogDirectory,
+    openLogWindow,
     setOpenLoopDraft,
     enterOpenLoop,
     applyOpenLoopOutput,
@@ -51,7 +62,6 @@ export const App = () => {
     closeConnection,
     reconnect,
     setDraftField,
-    readLatestReportedPid,
     sendDraft,
     sendSetpoint
   } = useSessionStore();
@@ -89,7 +99,7 @@ export const App = () => {
           connection={connection}
           onRefreshPorts={refreshPorts}
           onOpenTraceWindow={openTraceWindow}
-          onOpenLogDirectory={openLogDirectory}
+          onOpenLogWindow={openLogWindow}
           onChangeField={setConnectionField}
           onOpen={openConnection}
           onClose={closeConnection}
@@ -102,6 +112,7 @@ export const App = () => {
           samples={displayedSamples}
           parserStats={parserStats}
           latestSample={latestSample}
+          onOpenChartWindow={openChartWindow}
         />
 
         <PidEditor
@@ -113,7 +124,6 @@ export const App = () => {
           latestSetpoint={latestSample?.target}
           onSetApplicationMode={setApplicationMode}
           onSetDraft={setDraftField}
-          onReadReported={readLatestReportedPid}
           onSendSetpoint={sendSetpoint}
           onSend={sendDraft}
         />

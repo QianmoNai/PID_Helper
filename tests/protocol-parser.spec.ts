@@ -1,14 +1,32 @@
 import { describe, expect, it } from "vitest";
 import { FeedbackProtocolParser } from "@main/protocol-parser";
-import { buildProtocolFrame } from "@main/protocol-frame";
+import {
+  buildAckFrame,
+  buildFloatFrame,
+  buildTelemetryFrame,
+  FLOAT_FRAME_TAIL
+} from "@shared/float-protocol";
 
 describe("FeedbackProtocolParser", () => {
-  it("parses a valid feedback frame into one sample", () => {
+  it("parses telemetry timestamp_ms as uint32 instead of float32", () => {
+    const parser = new FeedbackProtocolParser();
+    const timestampMs = 16_777_217;
+
+    const result = parser.push(
+      buildTelemetryFrame([timestampMs, 11.75, 12.5, 0.375, 0.75, 1.2, 0.35, 0.08]),
+      1_710_000_000_000
+    );
+
+    expect(result.samples[0]?.sampleTimestampMs).toBe(timestampMs);
+    expect(result.stats.validFrames).toBe(1);
+  });
+
+  it("parses an 8-channel telemetry frame into one sample", () => {
     const parser = new FeedbackProtocolParser();
     const receivedAt = 1_710_000_000_000;
 
     const result = parser.push(
-      buildProtocolFrame("1234,11.750,12.500,0.375,0.750,1.200,0.350,0.080"),
+      buildTelemetryFrame([1234, 11.75, 12.5, 0.375, 0.75, 1.2, 0.35, 0.08]),
       receivedAt
     );
 
@@ -32,15 +50,25 @@ describe("FeedbackProtocolParser", () => {
     expect(result.stats.anomalyCount).toBe(0);
   });
 
-  it("keeps back-to-back frames aligned in a continuous byte stream", () => {
+  it("rejects telemetry frames that are not exactly 8 fields long", () => {
+    const parser = new FeedbackProtocolParser();
+    const result = parser.push(buildFloatFrame([9.5, 10, 0.25, 0.5]), 1_710_000_123_456);
+
+    expect(result.samples).toEqual([]);
+    expect(result.acknowledgements).toEqual([]);
+    expect(result.stats.validFrames).toBe(0);
+    expect(result.stats.anomalyCount).toBe(1);
+  });
+
+  it("keeps back-to-back binary telemetry frames aligned in a continuous byte stream", () => {
     const parser = new FeedbackProtocolParser();
     const stream = Buffer.concat([
-      buildProtocolFrame("2000,9.500,10.000,0.250,0.500,1.000,0.200,0.050"),
-      buildProtocolFrame("2120,10.250,11.000,0.320,0.750,1.050,0.210,0.055")
+      buildTelemetryFrame([2000, 9.5, 10, 0.25, 0.5, 1, 0.2, 0.05]),
+      buildTelemetryFrame([2120, 10.25, 11, 0.32, 0.75, 1.05, 0.21, 0.055])
     ]);
 
-    parser.push(stream.subarray(0, 7), 10);
-    const result = parser.push(stream.subarray(7), 20);
+    parser.push(stream.subarray(0, 11), 10);
+    const result = parser.push(stream.subarray(11), 20);
 
     expect(result.samples).toEqual([
       {
@@ -74,68 +102,65 @@ describe("FeedbackProtocolParser", () => {
     expect(result.stats.anomalyCount).toBe(0);
   });
 
-  it("counts malformed frames and discarded leading bytes without emitting samples", () => {
-    const parser = new FeedbackProtocolParser();
-    const invalidFrame = Buffer.from(
-      [
-        0x02,
-        ...Buffer.from("3000,2.000,1.000,0.125,-1.000,0.800,0.100,0.020|00", "utf8"),
-        0x03
-      ]
-    );
-
-    const result = parser.push(Buffer.concat([Buffer.from("noise"), invalidFrame]), 30);
-
-    expect(result.samples).toEqual([]);
-    expect(result.stats.discardedBytes).toBe(5);
-    expect(result.stats.anomalyCount).toBe(2);
-    expect(result.stats.validFrames).toBe(0);
-  });
-
-  it("marks incomplete data as a truncated frame when flushed", () => {
+  it("parses binary ACK frames for control commands", () => {
     const parser = new FeedbackProtocolParser();
 
-    parser.push(
-      Buffer.from([
-        0x02,
-        ...Buffer.from("4200,7.500,8.000,0.180,0.500,0.900,0.120,0.030", "utf8")
-      ]),
-      40
-    );
-    const stats = parser.flushIncomplete();
-
-    expect(stats.truncatedFrames).toBe(1);
-    expect(stats.anomalyCount).toBe(1);
-    expect(stats.validFrames).toBe(0);
-  });
-
-  it("rejects feedback payloads with the wrong field count", () => {
-    const parser = new FeedbackProtocolParser();
-
-    const result = parser.push(
-      buildProtocolFrame("11.750,12.500,0.375,0.750,1.200,0.350,0.080"),
-      50
-    );
-
-    expect(result.samples).toEqual([]);
-    expect(result.acknowledgements).toEqual([]);
-    expect(result.stats.anomalyCount).toBe(1);
-    expect(result.stats.validFrames).toBe(0);
-  });
-
-  it("parses generic ACK frames for future control commands", () => {
-    const parser = new FeedbackProtocolParser();
-
-    const result = parser.push(buildProtocolFrame("ACK;OPEN"), 60);
+    const result = parser.push(buildAckFrame("MODE", true, 1, 3), 60);
 
     expect(result.samples).toEqual([]);
     expect(result.acknowledgements).toEqual([
       {
         kind: "ack",
-        command: "OPEN"
+        command: "MODE",
+        ok: true,
+        value: 1,
+        sequence: 3
       }
     ]);
     expect(result.stats.validFrames).toBe(1);
     expect(result.stats.anomalyCount).toBe(0);
+  });
+
+  it("skips image preframes and raw image bytes without corrupting the following telemetry frame", () => {
+    const parser = new FeedbackProtocolParser();
+    const imagePreFrame = Buffer.alloc(28);
+    imagePreFrame.writeInt32LE(7, 0);
+    imagePreFrame.writeUInt32LE(6, 4);
+    imagePreFrame.writeInt32LE(3, 8);
+    imagePreFrame.writeInt32LE(2, 12);
+    imagePreFrame.writeInt32LE(1, 16);
+    FLOAT_FRAME_TAIL.copy(imagePreFrame, 20);
+    FLOAT_FRAME_TAIL.copy(imagePreFrame, 24);
+
+    const rawImage = Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x11, 0x22]);
+    const telemetry = buildTelemetryFrame([1000, 5, 6, 0.2, 1, 1.1, 0.3, 0.04]);
+    const result = parser.push(Buffer.concat([imagePreFrame, rawImage, telemetry]), 80);
+
+    expect(result.samples).toHaveLength(1);
+    expect(result.samples[0]?.target).toBe(6);
+    expect(result.stats.validFrames).toBe(2);
+    expect(result.stats.anomalyCount).toBe(0);
+  });
+
+  it("discards leading misaligned bytes before the next valid tail-delimited frame", () => {
+    const parser = new FeedbackProtocolParser();
+    const telemetry = buildTelemetryFrame([1500, 9.5, 10, 0.25, 0.5, 1.2, 0.35, 0.08]);
+
+    const result = parser.push(Buffer.concat([Buffer.from([0xff, 0xee]), telemetry]), 30);
+
+    expect(result.samples).toHaveLength(1);
+    expect(result.stats.discardedBytes).toBe(2);
+    expect(result.stats.anomalyCount).toBe(2);
+  });
+
+  it("marks incomplete binary data as a truncated frame when flushed", () => {
+    const parser = new FeedbackProtocolParser();
+
+    parser.push(buildFloatFrame([1234, 7.5, 8, 0.18, 0.5, 0.9]).subarray(0, 18), 40);
+    const stats = parser.flushIncomplete();
+
+    expect(stats.truncatedFrames).toBe(1);
+    expect(stats.anomalyCount).toBe(1);
+    expect(stats.validFrames).toBe(0);
   });
 });

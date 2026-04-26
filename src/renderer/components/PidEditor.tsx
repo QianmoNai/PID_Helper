@@ -15,12 +15,16 @@ interface PidEditorProps {
   latestSetpoint?: number;
   onSetApplicationMode(mode: ApplicationMode): Promise<void>;
   onSetDraft(field: keyof PidValues, value: number): void;
-  onReadReported(): void;
   onSendSetpoint(value: number): Promise<void>;
   onSend(): Promise<void>;
 }
 
 const fields: Array<keyof PidValues> = ["p", "i", "d"];
+const fieldLabels: Record<keyof PidValues, string> = {
+  p: "KP",
+  i: "KI",
+  d: "KD"
+};
 
 const sliderBoundsFor = (value: number): { min: number; max: number } => {
   const span = Math.max(2, Math.abs(value) * 1.5 + 0.5);
@@ -39,7 +43,6 @@ export const PidEditor = ({
   latestSetpoint,
   onSetApplicationMode,
   onSetDraft,
-  onReadReported,
   onSendSetpoint,
   onSend
 }: PidEditorProps) => {
@@ -100,12 +103,12 @@ export const PidEditor = ({
       <div className="pid-grid">
         {fields.map((field) => {
           const draftValue = session.draftPid[field];
-          const appliedValue = session.appliedPid[field];
+          const appliedValue = latestReportedPid?.[field] ?? session.appliedPid[field];
           const bounds = sliderBoundsFor(appliedValue || draftValue || 1);
           return (
             <div key={field} className="pid-row">
               <div className="pid-labels">
-                <strong>{field.toUpperCase()}</strong>
+                <strong>{fieldLabels[field]}</strong>
                 <span>已生效 {appliedValue.toFixed(3)}</span>
               </div>
 
@@ -167,18 +170,18 @@ export const PidEditor = ({
         </span>
         <span>
           {latestReportedPid
-            ? `最近反馈 P=${latestReportedPid.p.toFixed(3)} I=${latestReportedPid.i.toFixed(3)} D=${latestReportedPid.d.toFixed(3)}`
+            ? `最近反馈 Kp=${latestReportedPid.p.toFixed(3)} Ki=${latestReportedPid.i.toFixed(3)} Kd=${latestReportedPid.d.toFixed(3)}`
             : "尚未从反馈帧中读到 PID 值。"}
         </span>
       </div>
 
       <div className="button-row">
         <button
-          className="ghost-button"
-          onClick={onReadReported}
-          disabled={!latestReportedPid || session.sendState.status === "sending" || setpointSending}
+          className="primary-button"
+          onClick={() => void onSend()}
+          disabled={!connected || session.sendState.status === "sending" || setpointSending}
         >
-          读取最近反馈值
+          {session.sendState.status === "sending" ? "发送中..." : "修改参数"}
         </button>
         <button
           className="secondary-button"
@@ -191,13 +194,6 @@ export const PidEditor = ({
           disabled={!connected || controlMode !== "closed" || setpointSending}
         >
           {setpointSending ? setpointSendingLabel : setpointButtonLabel}
-        </button>
-        <button
-          className="primary-button"
-          onClick={() => void onSend()}
-          disabled={!connected || session.sendState.status === "sending" || setpointSending}
-        >
-          {session.sendState.status === "sending" ? "发送中..." : "修改参数"}
         </button>
       </div>
     </section>

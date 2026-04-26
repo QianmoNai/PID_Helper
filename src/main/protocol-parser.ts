@@ -1,13 +1,15 @@
-import type {
-  AckFrameData,
-  FeedbackFrameData,
-  ParserPushResult,
-  ParserStats,
-  ParsedSample
-} from "@shared/types";
-import { checksumForPayload, frameMarkers } from "@main/protocol-frame";
+import type { AckFrameData, ParserPushResult, ParserStats, ParsedSample } from "@shared/types";
+import {
+  FLOAT_FRAME_TAIL,
+  FLOAT_PROTOCOL_IMAGE_PREFRAME_BYTES,
+  parseAckFrame,
+  parseImagePrefFrame,
+  parseTelemetryFrame
+} from "@shared/float-protocol";
 
-const MAX_BUFFER_BYTES = 8 * 1024;
+const MAX_BUFFER_BYTES = 64 * 1024;
+const MIN_BINARY_FRAME_BYTES = 4 * 4 + FLOAT_FRAME_TAIL.length;
+const IMAGE_PREFRAME_PAYLOAD_BYTES = 5 * 4;
 
 const createInitialStats = (): ParserStats => ({
   validFrames: 0,
@@ -16,55 +18,30 @@ const createInitialStats = (): ParserStats => ({
   discardedBytes: 0
 });
 
-const parseFeedbackPayload = (payload: string): FeedbackFrameData | null => {
-  const parts = payload.split(",").map((entry) => entry.trim());
-  if (parts.length !== 8) {
-    return null;
-  }
-
-  const [sampleTimestampMs, nowpoint, setpoint, input, error, p, i, d] = parts.map(Number);
-  if (
-    [sampleTimestampMs, nowpoint, setpoint, input, error, p, i, d].some(
-      (value) => !Number.isFinite(value)
-    )
-  ) {
-    return null;
-  }
-
-  return {
-    kind: "feedback",
-    sampleTimestampMs,
-    target: setpoint,
-    actual: nowpoint,
-    input,
-    error,
-    reportedPid: {
-      p,
-      i,
-      d
+export type ParsedRxFrame =
+  | {
+      kind: "feedback";
+      buffer: Buffer;
+      sample: ParsedSample;
     }
-  };
-};
+  | {
+      kind: "ack";
+      buffer: Buffer;
+      acknowledgement: AckFrameData;
+    };
 
-const parseAckPayload = (payload: string): AckFrameData | null => {
-  const parts = payload.split(";");
-  if (parts[0] !== "ACK" || parts.length < 2) {
-    return null;
-  }
-
-  return {
-    kind: "ack",
-    command: parts[1]
-  };
-};
+export interface DetailedParserPushResult extends ParserPushResult {
+  parsedFrames: ParsedRxFrame[];
+}
 
 export class FeedbackProtocolParser {
   private buffer = Buffer.alloc(0);
   private stats: ParserStats = createInitialStats();
+  private pendingImageBytes = 0;
 
-  push(chunk: Buffer, receivedAt = Date.now()): ParserPushResult {
+  push(chunk: Buffer, receivedAt = Date.now()): DetailedParserPushResult {
     this.buffer = Buffer.concat([this.buffer, chunk]);
-    if (this.buffer.length > MAX_BUFFER_BYTES) {
+    if (this.pendingImageBytes === 0 && this.buffer.length > MAX_BUFFER_BYTES) {
       const trimBytes = this.buffer.length - MAX_BUFFER_BYTES;
       this.buffer = this.buffer.subarray(trimBytes);
       this.stats.discardedBytes += trimBytes;
@@ -73,61 +50,93 @@ export class FeedbackProtocolParser {
 
     const samples: ParsedSample[] = [];
     const acknowledgements: AckFrameData[] = [];
+    const parsedFrames: ParsedRxFrame[] = [];
 
     while (this.buffer.length > 0) {
-      const startIndex = this.buffer.indexOf(frameMarkers.start);
-      if (startIndex < 0) {
-        this.stats.discardedBytes += this.buffer.length;
-        this.stats.anomalyCount += this.buffer.length > 0 ? 1 : 0;
-        this.buffer = Buffer.alloc(0);
-        break;
-      }
+      if (this.pendingImageBytes > 0) {
+        const consumedBytes = Math.min(this.pendingImageBytes, this.buffer.length);
+        this.pendingImageBytes -= consumedBytes;
+        this.buffer = this.buffer.subarray(consumedBytes);
 
-      if (startIndex > 0) {
-        this.stats.discardedBytes += startIndex;
-        this.stats.anomalyCount += 1;
-        this.buffer = this.buffer.subarray(startIndex);
-      }
-
-      const endIndex = this.buffer.indexOf(frameMarkers.end, 1);
-      if (endIndex < 0) {
-        break;
-      }
-
-      const frameContent = this.buffer.subarray(1, endIndex).toString("utf8");
-      this.buffer = this.buffer.subarray(endIndex + 1);
-      const separatorIndex = frameContent.lastIndexOf("|");
-      if (separatorIndex < 0) {
-        this.stats.anomalyCount += 1;
+        if (this.pendingImageBytes === 0) {
+          this.stats.validFrames += 1;
+        }
         continue;
       }
 
-      const payload = frameContent.slice(0, separatorIndex);
-      const providedChecksum = frameContent.slice(separatorIndex + 1);
-      if (checksumForPayload(payload) !== providedChecksum) {
-        this.stats.anomalyCount += 1;
+      if (this.buffer.length < FLOAT_FRAME_TAIL.length) {
+        break;
+      }
+
+      const tailIndex = this.buffer.indexOf(FLOAT_FRAME_TAIL);
+      if (tailIndex < 0) {
+        break;
+      }
+
+      if (tailIndex % 4 !== 0) {
+        this.discardLeadingBytes(1);
         continue;
       }
 
-      const feedback = parseFeedbackPayload(payload);
-      if (feedback) {
+      if (tailIndex === IMAGE_PREFRAME_PAYLOAD_BYTES) {
+        if (this.buffer.length < FLOAT_PROTOCOL_IMAGE_PREFRAME_BYTES) {
+          break;
+        }
+
+        const secondTailStart = IMAGE_PREFRAME_PAYLOAD_BYTES + FLOAT_FRAME_TAIL.length;
+        if (
+          this.buffer.subarray(secondTailStart, secondTailStart + FLOAT_FRAME_TAIL.length).equals(
+            FLOAT_FRAME_TAIL
+          )
+        ) {
+          const imagePrefFrame = parseImagePrefFrame(this.buffer.subarray(0, IMAGE_PREFRAME_PAYLOAD_BYTES));
+          this.buffer = this.buffer.subarray(FLOAT_PROTOCOL_IMAGE_PREFRAME_BYTES);
+
+          if (!imagePrefFrame || imagePrefFrame.imageSize < 0) {
+            this.stats.anomalyCount += 1;
+            continue;
+          }
+
+          if (imagePrefFrame.imageSize === 0) {
+            this.stats.validFrames += 1;
+            continue;
+          }
+
+          this.pendingImageBytes = imagePrefFrame.imageSize;
+          continue;
+        }
+      }
+
+      if (tailIndex < MIN_BINARY_FRAME_BYTES - FLOAT_FRAME_TAIL.length) {
+        this.discardLeadingBytes(1);
+        continue;
+      }
+
+      const fullFrame = Buffer.from(this.buffer.subarray(0, tailIndex + FLOAT_FRAME_TAIL.length));
+      const framePayload = fullFrame.subarray(0, tailIndex);
+      this.buffer = this.buffer.subarray(tailIndex + FLOAT_FRAME_TAIL.length);
+
+      const acknowledgement = parseAckFrame(framePayload);
+      if (acknowledgement) {
         this.stats.validFrames += 1;
-        samples.push({
-          sampleTimestampMs: feedback.sampleTimestampMs,
-          target: feedback.target,
-          actual: feedback.actual,
-          input: feedback.input,
-          error: feedback.error,
-          reportedPid: feedback.reportedPid,
-          receivedAt
+        acknowledgements.push(acknowledgement);
+        parsedFrames.push({
+          kind: "ack",
+          buffer: fullFrame,
+          acknowledgement
         });
         continue;
       }
 
-      const ack = parseAckPayload(payload);
-      if (ack) {
+      const sample = parseTelemetryFrame(framePayload, receivedAt);
+      if (sample) {
         this.stats.validFrames += 1;
-        acknowledgements.push(ack);
+        samples.push(sample);
+        parsedFrames.push({
+          kind: "feedback",
+          buffer: fullFrame,
+          sample
+        });
         continue;
       }
 
@@ -137,14 +146,16 @@ export class FeedbackProtocolParser {
     return {
       samples,
       acknowledgements,
+      parsedFrames,
       stats: { ...this.stats }
     };
   }
 
   flushIncomplete(): ParserStats {
-    if (this.buffer.length > 0) {
+    if (this.pendingImageBytes > 0 || this.buffer.length > 0) {
       this.stats.truncatedFrames += 1;
       this.stats.anomalyCount += 1;
+      this.pendingImageBytes = 0;
       this.buffer = Buffer.alloc(0);
     }
     return { ...this.stats };
@@ -156,6 +167,13 @@ export class FeedbackProtocolParser {
 
   reset(): void {
     this.buffer = Buffer.alloc(0);
+    this.pendingImageBytes = 0;
     this.stats = createInitialStats();
+  }
+
+  private discardLeadingBytes(count: number): void {
+    this.buffer = this.buffer.subarray(count);
+    this.stats.discardedBytes += count;
+    this.stats.anomalyCount += 1;
   }
 }

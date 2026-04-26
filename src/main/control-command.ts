@@ -1,21 +1,24 @@
 import type { ControlMode } from "@shared/types";
-import { buildProtocolFrame } from "@main/protocol-frame";
+import {
+  buildModeControlCommandFrame,
+  buildOpenLoopOutputControlCommandFrame,
+  buildSetpointControlCommandFrame
+} from "@shared/control-protocol";
 
 const clampOutput = (value: number): number => Math.min(1, Math.max(0, value));
 
-export const formatModeCommandPayload = (mode: ControlMode): string =>
-  mode === "open" ? "MODE;OPEN" : "MODE;CLOSED";
+export const formatModeCommandPayload = (mode: ControlMode): number =>
+  mode === "open" ? 1 : 0;
 
-export const formatModeCommand = (mode: ControlMode): Buffer =>
-  buildProtocolFrame(formatModeCommandPayload(mode));
+export const formatModeCommand = (mode: ControlMode, sequence: number): Buffer =>
+  buildModeControlCommandFrame(mode, sequence);
 
-export const formatOpenLoopOutputPayload = (value: number): string =>
-  `OUT=${clampOutput(value).toFixed(3)}`;
+export const formatOpenLoopOutputPayload = (value: number): number => clampOutput(value);
 
-export const formatOpenLoopOutputCommand = (value: number): Buffer =>
-  buildProtocolFrame(formatOpenLoopOutputPayload(value));
+export const formatOpenLoopOutputCommand = (value: number, sequence: number): Buffer =>
+  buildOpenLoopOutputControlCommandFrame(formatOpenLoopOutputPayload(value), sequence);
 
-export const formatSetpointPayload = (value: number): string => `SP=${value.toFixed(3)}`;
+export const formatSetpointPayload = (value: number): number => value;
 
-export const formatSetpointCommand = (value: number): Buffer =>
-  buildProtocolFrame(formatSetpointPayload(value));
+export const formatSetpointCommand = (value: number, sequence: number): Buffer =>
+  buildSetpointControlCommandFrame(formatSetpointPayload(value), sequence);

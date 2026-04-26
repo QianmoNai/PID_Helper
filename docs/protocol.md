@@ -1,300 +1,361 @@
-# PID Helper 串口协议文档
+# PID Helper 串口混合二进制协议
 
 ## 1. 范围
 
-本文档描述当前 `PID Helper` 桌面调试工具中已经实现的串口收发协议，覆盖：
+本文档描述当前 `PID Helper` 代码实际使用的串口协议。
 
-- 反馈帧接收格式
-- PID 参数下发格式
-- ACK 确认格式
-- 校验和算法
-- 解析异常与超时语义
+当前协议已经切换为：
 
-本文档基于当前代码实现整理，若后续协议演进，应同步更新实现与本文档。
+- 小端二进制数值字节流
+- 下位机上报采样与 ACK 继续使用帧尾 `00 00 80 7f`
+- 上位机下发控制命令改为固定帧头 + 校验的定长命令帧
+- ACK 继续使用二进制浮点帧
+- 采样反馈帧为 `1 * uint32 + 7 * float32`
+- 图片前导帧按 `JustFloat / FireWater` 风格兼容接收
 
-## 2. 传输约定
+说明：
 
-- 编码：`UTF-8`
-- 传输介质：串口字节流
-- 分帧方式：起始标记 + 文本 payload + 校验和 + 结束标记
+- 当前软件的发送和接收都已按本文档实现
+- 图片前导帧与图片数据目前只做“识别并跳过”，用于避免破坏后续采样流同步
+- 当前 PID Helper 没有图片显示 UI
+- 下文中 PID 三个系数统一写作 `Kp / Ki / Kd`；代码内部字段名仍是 `p / i / d`
 
-单帧结构如下：
+## 2. 基础约定
+
+### 2.1 字节序
+
+- 采样帧 `timestamp_ms` 为 `uint32 little-endian`
+- 采样帧其余 7 个字段均为 `float32 little-endian`
+- ACK 帧所有字段均为 `float32 little-endian`
+- 控制命令帧 `cmd / seq / checksum / header` 为原始字节，3 个参数为 `float32 little-endian`
+- 所有图片前导帧元数据均按 `int32/uint32 little-endian` 解释
+
+### 2.2 上行帧尾
+
+下位机上报采样帧与 ACK 帧统一使用 4 字节帧尾：
 
 ```text
-STX payload|checksum ETX
+00 00 80 7f
 ```
 
-对应字节说明：
-
-- `STX`：帧起始标记，固定为 `0x02`
-- `payload`：ASCII/UTF-8 文本内容
-- `|`：payload 与 checksum 的分隔符
-- `checksum`：2 位大写十六进制校验值
-- `ETX`：帧结束标记，固定为 `0x03`
-
-## 3. 校验和算法
-
-校验和计算规则：
-
-1. 遍历 `payload` 的每一个字符
-2. 取字符编码值并累加
-3. 每次累加后与 `0xFF` 做按位与
-4. 最终结果转为 2 位大写十六进制字符串
-
-伪代码：
+这 4 个字节在小端下等价于：
 
 ```text
-total = 0
-for ch in payload:
-    total = (total + ord(ch)) & 0xFF
-checksum = HEX(total).upper().padStart(2, "0")
+0x7F800000
 ```
 
-示例：
+也就是 `float +Inf` 的位模式。
+
+### 2.3 上下行业务帧结构
+
+普通业务帧结构按业务类型区分：
 
 ```text
-payload  = ACK;PID
-checksum = DD
-完整帧   = 0x02 ACK;PID|DD 0x03
+uplink telemetry: <uint32 timestamp_ms> + 7 * <float32> + 00 00 80 7f
+uplink ack:       N * <float32> + 00 00 80 7f
+downlink command: AA 55 + <cmd:u8> + <seq:u8> + 3 * <float32> + <sum:u8>
 ```
 
-## 4. 接收协议
+### 2.4 图片前导帧结构
 
-### 4.1 反馈帧
+图片前导帧兼容如下结构：
 
-反馈帧 payload 格式：
-
-```text
-<timestamp_ms>,<nowpoint>,<setpoint>,<input>,<error>,<p>,<i>,<d>
+```c
+int preFrame[7] = {
+    IMG_ID,
+    IMG_SIZE,
+    IMG_WIDTH,
+    IMG_HEIGHT,
+    IMG_FORMAT,
+    0x7F800000,
+    0x7F800000
+};
 ```
 
-字段定义：
+其中最后两个 `0x7F800000` 用来标记“这是图片前导帧，不是普通采样帧”。
 
-- `timestamp_ms`：下位机采样时间戳，使用设备侧单调递增毫秒值
-- `nowpoint`：当前值，应用映射为图表 `actual`
-- `setpoint`：目标值，应用映射为图表 `target`
-- `input`：控制输入
-- `error`：控制误差
-- `p`：设备当前 PID 参数中的比例值
-- `i`：设备当前 PID 参数中的积分值
-- `d`：设备当前 PID 参数中的微分值
+当前软件行为：
 
-示例：
+- 会识别图片前导帧
+- 会根据 `IMG_SIZE` 跳过后续图片原始字节
+- 不会把图片字节误当成采样帧
+- 不会在界面里显示图片
+
+## 3. 接收协议
+
+## 3.1 采样帧
+
+当前接收侧只支持固定 8 字段采样帧。
+
+### 固定 8 字段采样
 
 ```text
-12340,29.125,30.000,0.250,0.875,1.200,0.350,0.080
+[timestamp_ms, actual, target, input, error, kp, ki, kd] + tail
 ```
 
-完整帧示例：
+字段映射：
+
+| 通道索引 | 含义 | 线格式 |
+| --- | --- | --- |
+| `fdata[0]` | `sampleTimestampMs` | `uint32 little-endian` |
+| `fdata[1]` | `actual` | `float32 little-endian` |
+| `fdata[2]` | `target` | `float32 little-endian` |
+| `fdata[3]` | `input` | `float32 little-endian` |
+| `fdata[4]` | `error` | `float32 little-endian` |
+| `fdata[5]` | `reportedPid.p` (`Kp`) | `float32 little-endian` |
+| `fdata[6]` | `reportedPid.i` (`Ki`) | `float32 little-endian` |
+| `fdata[7]` | `reportedPid.d` (`Kd`) | `float32 little-endian` |
+
+规则：
+
+- 采样帧 payload 必须严格为 `1 * uint32 + 7 * float32 = 32` 字节
+- 所有解析结果会量化到 3 位小数
+- 若字段数量不是 8，当前版本会把该帧视为异常帧并丢弃
+
+## 3.2 ACK 帧
+
+ACK 帧也改为二进制浮点数组形式。
+
+结构固定为 4 个 float：
 
 ```text
-0x02 12340,29.125,30.000,0.250,0.875,1.200,0.350,0.080|AA 0x03
+[commandId, statusCode, value, seq] + tail
+```
+
+字段说明：
+
+| 通道索引 | 含义 |
+| --- | --- |
+| `fdata[0]` | 命令 ID |
+| `fdata[1]` | 状态码，`1=成功`，`0=失败` |
+| `fdata[2]` | 附加值 |
+| `fdata[3]` | 命令序号回显 `seq` |
+
+当前命令 ID 定义：
+
+| commandId | 命令 |
+| --- | --- |
+| `1` | `PID` |
+| `2` | `MODE` |
+| `3` | `OUT` |
+| `4` | `SP` |
+
+当前 `value` 约定：
+
+- `PID` ACK：`0`
+- `MODE` ACK：`1=open`，`0=closed`
+- `OUT` ACK：返回当前实际应用输出值
+- `SP` ACK：返回当前实际应用目标值
+
+说明：
+
+- 当前版本通过“ACK 固定 4 字段、反馈固定 8 字段”来区分 ACK 与采样帧
+- 当前上位机一次只允许等待一条 ACK
+- 当前上位机会同时校验 `commandId + seq`
+- ACK 超时时间固定为 `1500ms`
+- 若收到 `statusCode=0`，上位机会判定该命令失败
+
+## 3.3 图片前导帧
+
+图片前导帧结构：
+
+```text
+[IMG_ID, IMG_SIZE, IMG_WIDTH, IMG_HEIGHT, IMG_FORMAT, 0x7F800000, 0x7F800000]
+```
+
+当前软件会：
+
+1. 识别双尾标记图片前导帧
+2. 读取 `IMG_SIZE`
+3. 跳过随后 `IMG_SIZE` 字节图像原始数据
+4. 然后继续寻找后续采样帧
+
+## 4. 发送协议
+
+当前上位机发送命令改为固定长度控制帧。
+
+## 4.1 命令帧结构
+
+命令帧固定为 17 字节：
+
+```text
+AA 55 cmd seq arg0 arg1 arg2 sum
+```
+
+字段说明：
+
+| 字段 | 长度 | 含义 |
+| --- | --- | --- |
+| `AA 55` | `2 bytes` | 命令帧头 |
+| `cmd` | `1 byte` | 命令 ID |
+| `seq` | `1 byte` | 上位机命令序号，范围 `0~255` 循环 |
+| `arg0` | `4 bytes` | 参数 0，`float32 little-endian` |
+| `arg1` | `4 bytes` | 参数 1，`float32 little-endian` |
+| `arg2` | `4 bytes` | 参数 2，`float32 little-endian` |
+| `sum` | `1 byte` | 前 16 字节逐字节累加和低 8 位 |
+
+当前 `cmd` 定义：
+
+| cmd | 命令 |
+| --- | --- |
+| `1` | `PID` |
+| `2` | `MODE` |
+| `3` | `OUT` |
+| `4` | `SP` |
+
+校验规则：
+
+- 从帧头 `AA` 开始，到 `arg2` 结束，共前 `16` 字节逐字节相加
+- 结果与 `0xFF` 按位与
+- 得到的 `1` 字节结果写入 `sum`
+
+## 4.2 PID 参数下发
+
+结构：
+
+```text
+AA 55 01 seq kp ki kd sum
 ```
 
 说明：
 
-- `AA` 仅为示意，真实值以实际校验和计算结果为准
-- 8 个字段均按 `Number(...)` 解析，必须为合法数值
-- `timestamp_ms` 不要求是真实世界时钟，但必须能在设备侧单调递增
-- 当前界面会将 `nowpoint`、`setpoint`、`input`、`error` 显示到实时图表中
+- `kp / ki / kd` 直接按 `float32 little-endian` 下发
+- 当前版本不再主动量化到固定 3 位小数
 
-### 4.2 ACK 帧
+## 4.3 控制模式切换
 
-ACK 帧 payload 格式：
+结构：
 
 ```text
-ACK;<command>
-```
-
-当前实现中用于 PID 下发确认的 ACK 为：
-
-```text
-ACK;PID
-```
-
-完整帧示例：
-
-```text
-0x02 ACK;PID|DD 0x03
-```
-
-## 5. 发送协议
-
-PID 参数下发 payload 格式：
-
-```text
-P=<p>;I=<i>;D=<d>
-```
-
-字段定义：
-
-- `P`：比例项
-- `I`：积分项
-- `D`：微分项
-
-数值格式规则：
-
-- 固定保留 3 位小数
-- 由应用侧格式化后发送
-
-示例 payload：
-
-```text
-P=1.200;I=0.350;D=0.080
-```
-
-完整帧示例：
-
-```text
-0x02 P=1.200;I=0.350;D=0.080|CS 0x03
-```
-
-说明：
-
-- `CS` 为该 payload 对应的真实校验和
-- 用户仅在点击“修改参数”后才会发送该命令
-
-### 5.1 开环准备命令
-
-为后续自动 PID 初值辨识做准备，当前应用新增两类基础控制命令：
-
-#### 切换控制模式
-
-```text
-MODE;OPEN
-MODE;CLOSED
-```
-
-- `MODE;OPEN`：切到开环模式
-- `MODE;CLOSED`：恢复闭环模式
-
-对应 ACK：
-
-```text
-ACK;OPEN
-ACK;CLOSED
-```
-
-#### 设置固定输出
-
-```text
-OUT=<value>
-```
-
-- `value` 范围约定为 `0.000 ~ 1.000`
-- 当前界面建议用较小值逐步试探，例如 `0.100 ~ 0.350`
-
-对应 ACK：
-
-```text
-ACK;OUT
-```
-
-## 6. 收发时序
-
-典型交互过程如下：
-
-1. 上位机发送 PID 命令帧
-2. 设备接收并处理
-3. 设备返回 `ACK;PID` 确认帧
-4. 上位机将本次草稿值标记为“已生效”
-
-若未收到 ACK，则本次发送视为失败。
-
-## 7. 超时与成功语义
-
-当前实现的发送确认规则：
-
-- 发送后等待 `ACK;PID`
-- 等待超时时间：`1500ms`
-- 收到 ACK：本次发送成功
-- 未收到 ACK：判定为超时失败
-- 串口未连接：直接失败，不发包
-- 写串口异常：直接失败，保留草稿值
-
-## 8. 解析与异常处理
-
-解析器工作方式：
-
-- 支持连续字节流输入
-- 支持粘包
-- 支持残帧缓存
-- 支持前导噪声丢弃
-- 支持 checksum 校验失败统计
-
-异常处理规则：
-
-- 未找到 `STX` 的无效字节会被丢弃，并计入异常统计
-- 找到 `STX` 但未找到 `ETX` 的数据会暂存为残帧
-- 主动 flush 时，未完成帧会计入 `truncatedFrames`
-- checksum 不匹配的帧不会产出 sample
-- payload 不符合 `FB` 或 `ACK` 格式的帧不会产出有效结果
-
-当前统计项：
-
-- `validFrames`：合法帧数量
-- `anomalyCount`：异常帧或异常输入数量
-- `truncatedFrames`：残帧数量
-- `discardedBytes`：被丢弃的无效字节数
-
-## 9. Mock 联调说明
-
-内置 `Mock Replay Device` 会模拟两类行为：
-
-- 周期性发送反馈帧 `timestamp_ms,nowpoint,setpoint,input,error,p,i,d`
-- 接收到 PID 写入后，约 `220ms` 返回 `ACK;PID`
-
-该 Mock 仅用于联调界面和协议流程，不代表真实设备的时延、抖动或异常分布。
-
-## 10. 兼容性要求
-
-若下位机要与当前应用直接联调，至少需要满足：
-
-- 使用 `0x02` / `0x03` 作为帧边界
-- 使用 `payload|checksum` 结构
-- 校验和算法与本文一致
-- 反馈帧 payload 按 `timestamp_ms,nowpoint,setpoint,input,error,p,i,d` 顺序传输
-- PID ACK 使用 `ACK;PID`
-
-若任一项不一致，需要同步调整以下实现文件：
-
-- `src/main/protocol-frame.ts`
-- `src/main/protocol-parser.ts`
-- `src/main/pid-command.ts`
-
-## 11. 示例报文
-
-### 11.1 反馈报文
-
-```text
-02 31 32 33 34 30 2C 32 39 2E 31 32 35 2C 33 30 2E 30 30 30 2C 30 2E 32 35 30 2C 30 2E 38 37 35 2C 31 2E 32 30 30 2C 30 2E 33 35 30 2C 30 2E 30 38 30 7C AA 03
-```
-
-含义：
-
-```text
-0x02 12340,29.125,30.000,0.250,0.875,1.200,0.350,0.080|AA 0x03
-```
-
-### 11.2 ACK 报文
-
-```text
-02 41 43 4B 3B 50 49 44 7C DD 03
-```
-
-含义：
-
-```text
-0x02 ACK;PID|DD 0x03
-```
-
-### 11.3 PID 下发报文
-
-```text
-0x02 P=1.200;I=0.350;D=0.080|CS 0x03
+AA 55 02 seq mode 0.0 0.0 sum
 ```
 
 其中：
 
-- `CS` 需按实际 payload 计算
-- 应用发送前会自动完成格式化和封包
+- `mode = 1.0f` 表示 `open`
+- `mode = 0.0f` 表示 `closed`
+
+## 4.4 开环固定输出
+
+结构：
+
+```text
+AA 55 03 seq output 0.0 0.0 sum
+```
+
+说明：
+
+- 上位机会先把 `output` 限幅到 `0.000 ~ 1.000`
+- 然后按 `float32 little-endian` 直接下发
+
+## 4.5 闭环目标值下发
+
+结构：
+
+```text
+AA 55 04 seq setpoint 0.0 0.0 sum
+```
+
+说明：
+
+- `setpoint` 直接按 `float32 little-endian` 下发
+
+## 5. 软件功能与通信实现
+
+| 软件功能 | 串口实现 |
+| --- | --- |
+| 实时图表 | 接收固定 8 字段采样帧 |
+| 数据流详情 | 直接展示真实二进制 TX/RX 原始分片 |
+| 修改 PID | 发送 `AA 55 01 seq kp ki kd sum`，等待 `PID` ACK |
+| 进入开环 | 发送 `AA 55 02 seq 1.0 0.0 0.0 sum`，等待 `MODE` ACK |
+| 恢复闭环 | 发送 `AA 55 02 seq 0.0 0.0 0.0 sum`，等待 `MODE` ACK |
+| 固定输出 | 发送 `AA 55 03 seq output 0.0 0.0 sum`，等待 `OUT` ACK |
+| 目标值下发 | 发送 `AA 55 04 seq setpoint 0.0 0.0 sum`，等待 `SP` ACK |
+| 自动辨识 | 本地算法编排 `MODE -> OUT -> PID -> OUT -> MODE` |
+| 阶跃响应测试 | 本地算法编排 `PID -> SP -> SP -> SP -> SP` |
+| 闭环自动优化 | 本地算法编排多轮 `PID + SP` |
+
+## 6. 自动辨识时序
+
+当前自动辨识流程：
+
+1. 发 `MODE(open)`
+2. 发 `OUT(0.000)`
+3. 等待约 `450ms`
+4. 发 `OUT(targetOutput)`
+5. 读取采样帧，等待进入稳态
+6. 上位机本地计算 PID 初值
+7. 发 `PID(kp, ki, kd)`
+8. 发 `OUT(0.000)`
+9. 发 `MODE(closed)`
+
+当前自动辨识依赖：
+
+- `actual`
+- `target`
+- `input`
+- `error`
+- `timestamp_ms`
+- `kp / ki / kd`
+
+## 7. 阶跃响应测试与闭环自动优化
+
+两者都只依赖基础命令：
+
+- `PID`
+- `MODE`
+- `OUT`
+- `SP`
+
+并持续读取采样帧中的：
+
+- `actual`
+- `target`
+- `input`
+- `error`
+- `kp / ki / kd`
+
+## 8. 解析与异常处理
+
+当前解析器支持：
+
+- 连续字节流
+- 半帧缓存
+- 图片原始数据跳过
+- 前导脏字节丢弃
+
+当前统计项：
+
+- `validFrames`
+- `anomalyCount`
+- `truncatedFrames`
+- `discardedBytes`
+
+说明：
+
+- 图片前导帧 + 图片原始字节在当前统计中也会作为有效接收过程的一部分被消费
+- 关闭串口时，如果仍有半帧或未收完的图片数据，会计入 `truncatedFrames`
+
+## 9. 联调建议
+
+下位机最少需要满足：
+
+1. 采样帧严格按 `[timestamp_ms, actual, target, input, error, kp, ki, kd] + tail` 发送
+2. 帧尾固定为 `00 00 80 7f`
+3. 控制命令帧按 `AA 55 + cmd + seq + 3 * float32 + sum` 解析
+4. 命令参数必须按 `float32 little-endian` 读取
+5. ACK 帧按 `[commandId, statusCode, value, seq] + tail` 返回
+6. 若发送图片前导帧，随后原始图片字节数量必须严格等于 `IMG_SIZE`
+
+## 10. 参考实现位置
+
+与当前协议直接相关的代码：
+
+- `src/shared/float-protocol.ts`
+- `src/shared/control-protocol.ts`
+- `src/main/protocol-parser.ts`
+- `src/main/pid-command.ts`
+- `src/main/control-command.ts`
+- `src/main/serial-service.ts`
+
+如果协议再调整，应同步修改实现和本文档。

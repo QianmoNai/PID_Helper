@@ -1,6 +1,12 @@
 import { create } from "zustand";
+import { didSampleWindowChange } from "@shared/chart-series";
 import { RollingSampleBuffer } from "@shared/rolling-buffer";
-import { MOCK_PORT_PATH } from "@shared/constants";
+import {
+  CHART_REFRESH_INTERVAL_MS,
+  MOCK_PORT_PATH,
+  SAMPLE_WINDOW_MAX_AGE_MS,
+  SAMPLE_WINDOW_MAX_POINTS
+} from "@shared/constants";
 import {
   createPidSessionState,
   createSendingState,
@@ -48,8 +54,8 @@ import type {
 } from "@shared/types";
 
 const rollingBuffer = new RollingSampleBuffer({
-  maxPoints: 600,
-  maxAgeMs: 30_000
+  maxPoints: SAMPLE_WINDOW_MAX_POINTS,
+  maxAgeMs: SAMPLE_WINDOW_MAX_AGE_MS
 });
 
 const defaultConnectionConfig: PortConfig = {
@@ -122,6 +128,8 @@ let subscriptionsRegistered = false;
 let renderLoopStarted = false;
 let optimizationAbortRequested = false;
 let rendererErrorHandlersRegistered = false;
+let latestSampleCache: ParsedSample | undefined;
+let latestReportedPidCache: PidValues | undefined;
 
 const normalizeLogError = (error: unknown): Record<string, unknown> =>
   error instanceof Error
@@ -209,8 +217,9 @@ interface SessionStore {
   statusHint: string;
   bootstrap(): Promise<void>;
   refreshPorts(): Promise<void>;
+  openChartWindow(): Promise<void>;
   openTraceWindow(): Promise<void>;
-  openLogDirectory(): Promise<void>;
+  openLogWindow(): Promise<void>;
   setOpenLoopDraft(value: number): void;
   enterOpenLoop(): Promise<void>;
   applyOpenLoopOutput(): Promise<void>;
@@ -323,6 +332,8 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         if (snapshot.state === "disconnected") {
           optimizationAbortRequested = true;
           rollingBuffer.clear();
+          latestSampleCache = undefined;
+          latestReportedPidCache = undefined;
           set({
             latestReportedPid: undefined,
             displayedSamples: [],
@@ -344,12 +355,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
       const unsubscribeSample = window.pidApi.onSample((sample) => {
         rollingBuffer.append(sample);
-        set({
-          latestReportedPid: sample.reportedPid
-            ? { ...sample.reportedPid }
-            : get().latestReportedPid,
-          latestSample: sample
-        });
+        latestSampleCache = sample;
+        latestReportedPidCache = sample.reportedPid
+          ? { ...sample.reportedPid }
+          : latestReportedPidCache;
       });
 
       const unsubscribeStats = window.pidApi.onParserStats((stats) => {
@@ -363,11 +372,28 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       if (!renderLoopStarted) {
         renderLoopStarted = true;
         window.setInterval(() => {
+          const snapshot = rollingBuffer.snapshot();
+          const current = get();
+          const sampleWindowChanged = didSampleWindowChange(current.displayedSamples, snapshot);
+          const latestSampleChanged =
+            current.latestSample?.receivedAt !== latestSampleCache?.receivedAt;
+          const latestReportedPidChanged =
+            current.latestReportedPid?.p !== latestReportedPidCache?.p ||
+            current.latestReportedPid?.i !== latestReportedPidCache?.i ||
+            current.latestReportedPid?.d !== latestReportedPidCache?.d;
+
+          if (!sampleWindowChanged && !latestSampleChanged && !latestReportedPidChanged) {
+            return;
+          }
+
           set({
-            displayedSamples: rollingBuffer.snapshot(),
-            latestSample: rollingBuffer.snapshot().at(-1)
+            displayedSamples: sampleWindowChanged ? snapshot : current.displayedSamples,
+            latestSample: latestSampleChanged ? latestSampleCache : current.latestSample,
+            latestReportedPid: latestReportedPidChanged
+              ? latestReportedPidCache
+              : current.latestReportedPid
           });
-        }, 100);
+        }, CHART_REFRESH_INTERVAL_MS);
       }
 
       window.addEventListener("beforeunload", () => {
@@ -394,22 +420,38 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     set({ ports });
   },
 
+  async openChartWindow() {
+    try {
+      const opened = await window.pidApi.openChartWindow();
+      set({
+        statusHint: opened ? "已打开窗口显示" : "打开窗口显示失败"
+      });
+    } catch (error) {
+      writeLog("error", "renderer.chart", "打开窗口显示失败", {
+        error: normalizeLogError(error)
+      });
+      set({
+        statusHint: error instanceof Error ? error.message : "打开窗口显示失败"
+      });
+    }
+  },
+
   async openTraceWindow() {
     await window.pidApi.openTraceWindow();
   },
 
-  async openLogDirectory() {
+  async openLogWindow() {
     try {
-      const opened = await window.pidApi.openLogDirectory();
+      const opened = await window.pidApi.openLogWindow();
       set({
-        statusHint: opened ? "已打开日志目录" : "打开日志目录失败"
+        statusHint: opened ? "已打开日志详情" : "打开日志详情失败"
       });
     } catch (error) {
-      writeLog("error", "renderer.logs", "打开日志目录失败", {
+      writeLog("error", "renderer.logs", "打开日志详情失败", {
         error: normalizeLogError(error)
       });
       set({
-        statusHint: error instanceof Error ? error.message : "打开日志目录失败"
+        statusHint: error instanceof Error ? error.message : "打开日志详情失败"
       });
     }
   },
@@ -802,13 +844,13 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         ...current.optimization,
         status: "step-testing",
         activeTask: "step-test",
-        message: `正在准备四段阶跃测试：${centerSetpoint.toFixed(3)} -> ${testTargets[0].toFixed(3)} -> ${testTargets[1].toFixed(3)} -> ${testTargets[2].toFixed(3)} -> ${centerSetpoint.toFixed(3)}...`,
+        message: `正在准备阶跃响应测试：${centerSetpoint.toFixed(3)} -> ${testTargets[0].toFixed(3)} -> ${testTargets[1].toFixed(3)} -> ${testTargets[2].toFixed(3)} -> ${centerSetpoint.toFixed(3)}...`,
         baselineSetpoint: centerSetpoint,
         round: 0,
         stepTest: undefined,
         updatedAt: Date.now()
       },
-      statusHint: `正在准备四段阶跃测试：${centerSetpoint.toFixed(3)} -> ${testTargets[0].toFixed(3)} -> ${testTargets[1].toFixed(3)} -> ${testTargets[2].toFixed(3)} -> ${centerSetpoint.toFixed(3)}...`
+      statusHint: `正在准备阶跃响应测试：${centerSetpoint.toFixed(3)} -> ${testTargets[0].toFixed(3)} -> ${testTargets[1].toFixed(3)} -> ${testTargets[2].toFixed(3)} -> ${centerSetpoint.toFixed(3)}...`
     }));
 
     try {
@@ -845,7 +887,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           targetSetpoint: centerSetpoint
         });
         if (diagnostics.settled) {
-          writeLog("info", "renderer.optimization", "四段阶跃测试中心目标已稳定", {
+          writeLog("info", "renderer.optimization", "阶跃响应测试中心目标已稳定", {
             centerSetpoint,
             testTargets,
             pid: testPid,
@@ -882,7 +924,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         const stepStartedAt = stepResult.acknowledgedAt ?? Date.now();
         const captureStartedAt = Date.now();
         let samples = sampleWindow(stepStartedAt);
-        const waitMessage = `正在执行四段阶跃测试（${label} ${targetSetpoint.toFixed(3)}）...`;
+        const waitMessage = `正在执行阶跃响应测试（${label} ${targetSetpoint.toFixed(3)}）...`;
 
         set((current) => ({
           optimization: {
@@ -908,7 +950,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
             targetSetpoint
           });
           if (diagnostics.settled) {
-            writeLog("info", "renderer.optimization", "四段阶跃测试单段已进入稳态", {
+            writeLog("info", "renderer.optimization", "阶跃响应测试单段已进入稳态", {
               centerSetpoint,
               label,
               targetSetpoint,
@@ -949,7 +991,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           ...current.optimization,
           status: "success",
           activeTask: "step-test",
-          message: "四段阶跃响应测试完成",
+          message: "阶跃响应测试完成",
           baselineSetpoint: centerSetpoint,
           round: 0,
           stepTest: {
@@ -962,9 +1004,9 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           },
           updatedAt: Date.now()
         },
-        statusHint: "四段阶跃响应测试完成"
+        statusHint: "阶跃响应测试完成"
       }));
-      writeLog("info", "renderer.optimization", "四段闭环阶跃响应测试完成", {
+      writeLog("info", "renderer.optimization", "闭环阶跃响应测试完成", {
         centerSetpoint,
         stepDelta,
         testTargets,
@@ -975,10 +1017,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     } catch (error) {
       const stopped = error instanceof Error && error.message === "__OPTIMIZATION_STOPPED__";
       const message = stopped
-        ? "四段闭环阶跃响应测试已停止"
+        ? "闭环阶跃响应测试已停止"
         : error instanceof Error
           ? error.message
-          : "四段闭环阶跃响应测试失败";
+          : "闭环阶跃响应测试失败";
 
       set((current) => ({
         optimization: {
@@ -1008,7 +1050,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           "error",
           "renderer.optimization",
           completedSuccessfully
-            ? "四段阶跃测试结束后恢复中心目标失败"
+            ? "阶跃响应测试结束后恢复中心目标失败"
             : "阶跃响应测试结束后恢复中心目标失败",
           {
             centerSetpoint,

@@ -5,6 +5,7 @@ import type {
   ConnectionSnapshot,
   ControlMode,
   ControlSnapshot,
+  LogFileSnapshot,
   LogLevel,
   LogStatus,
   ParsedSample,
@@ -49,7 +50,9 @@ const api = {
     ipcRenderer.invoke("serial:setOpenLoopOutput", value),
   setSetpoint: (value: number): Promise<CommandWriteResult> =>
     ipcRenderer.invoke("serial:setSetpoint", value),
+  openChartWindow: (): Promise<boolean> => ipcRenderer.invoke("chart:openWindow"),
   openTraceWindow: (): Promise<boolean> => ipcRenderer.invoke("trace:openWindow"),
+  openLogWindow: (): Promise<boolean> => ipcRenderer.invoke("logs:openWindow"),
   writeLog: (
     level: LogLevel,
     source: string,
@@ -63,7 +66,7 @@ const api = {
       context
     }),
   getLogStatus: (): Promise<LogStatus> => ipcRenderer.invoke("logs:getStatus"),
-  openLogDirectory: (): Promise<boolean> => ipcRenderer.invoke("logs:openDirectory"),
+  getLogSnapshot: (): Promise<LogFileSnapshot> => ipcRenderer.invoke("logs:getSnapshot"),
   onConnection: (listener: (payload: ConnectionSnapshot) => void): (() => void) =>
     wrapSubscription("serial:connection", listener),
   onControl: (listener: (payload: ControlSnapshot) => void): (() => void) =>

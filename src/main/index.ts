@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, ipcMain } from "electron";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createFileLogger } from "@main/app-logger";
 import { SerialService } from "@main/serial-service";
@@ -6,13 +7,16 @@ import { SettingsRepository } from "@main/settings-repository";
 import type {
   ApplicationMode,
   ControlMode,
+  LogFileSnapshot,
   LogLevel,
   PidValues,
   PortConfig
 } from "@shared/types";
 
 let mainWindow: BrowserWindow | undefined;
+let chartWindow: BrowserWindow | undefined;
 let traceWindow: BrowserWindow | undefined;
+let logWindow: BrowserWindow | undefined;
 
 const logger = createFileLogger(join(app.getPath("userData"), "logs", "pid-helper.log"));
 const settingsRepository = new SettingsRepository(
@@ -52,7 +56,7 @@ const writeRendererLog = (
 
 const loadRendererWindow = async (
   window: BrowserWindow,
-  view: "main" | "trace" = "main"
+  view: "main" | "chart" | "trace" | "logs" = "main"
 ): Promise<void> => {
   if (process.env.ELECTRON_RENDERER_URL) {
     const url = new URL(process.env.ELECTRON_RENDERER_URL);
@@ -66,6 +70,30 @@ const loadRendererWindow = async (
   await window.loadFile(join(__dirname, "../renderer/index.html"), {
     query: view === "main" ? {} : { view }
   });
+};
+
+const getLogSnapshot = (): LogFileSnapshot => {
+  const status = logger.getLogStatus();
+  if (!status) {
+    return {
+      filePath: "",
+      content: "",
+      byteLength: 0,
+      lineCount: 0
+    };
+  }
+
+  const content = readFileSync(status.filePath, "utf8");
+  const fileStats = statSync(status.filePath);
+  const normalized = content.replace(/\r\n/g, "\n");
+
+  return {
+    filePath: status.filePath,
+    content,
+    byteLength: Buffer.byteLength(content, "utf8"),
+    lineCount: normalized.length === 0 ? 0 : normalized.split("\n").length,
+    updatedAt: Number(fileStats.mtimeMs.toFixed(0))
+  };
 };
 
 const sendToWindow = (
@@ -88,18 +116,58 @@ const sendToWindow = (
 const forwardEventsToRenderer = (): void => {
   serialService.on("connection", (snapshot) => {
     sendToWindow(mainWindow, "serial:connection", snapshot);
+    sendToWindow(chartWindow, "serial:connection", snapshot);
   });
   serialService.on("control", (snapshot) => {
     sendToWindow(mainWindow, "serial:control", snapshot);
   });
   serialService.on("sample", (sample) => {
     sendToWindow(mainWindow, "serial:sample", sample);
+    sendToWindow(chartWindow, "serial:sample", sample);
   });
   serialService.on("parserStats", (stats) => {
     sendToWindow(mainWindow, "serial:parserStats", stats);
+    sendToWindow(chartWindow, "serial:parserStats", stats);
   });
   serialService.on("trace", (entry) => {
     sendToWindow(traceWindow, "serial:trace", entry);
+  });
+};
+
+const createChartWindow = async (): Promise<void> => {
+  if (chartWindow && !chartWindow.isDestroyed()) {
+    if (chartWindow.isMinimized()) {
+      chartWindow.restore();
+    }
+    chartWindow.show();
+    chartWindow.focus();
+    logger.info("app.window", "复用已存在的窗口显示");
+    return;
+  }
+
+  logger.info("app.window", "创建窗口显示");
+  chartWindow = new BrowserWindow({
+    width: 1220,
+    height: 820,
+    minWidth: 960,
+    minHeight: 680,
+    autoHideMenuBar: true,
+    title: "窗口显示",
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js")
+    }
+  });
+
+  chartWindow.on("close", () => {
+    logger.info("app.window", "窗口显示请求关闭");
+    chartWindow = undefined;
+  });
+
+  await loadRendererWindow(chartWindow, "chart");
+
+  chartWindow.on("closed", () => {
+    logger.info("app.window", "窗口显示已关闭");
+    chartWindow = undefined;
   });
 };
 
@@ -161,6 +229,43 @@ const createTraceWindow = async (): Promise<void> => {
   });
 };
 
+const createLogWindow = async (): Promise<void> => {
+  if (logWindow && !logWindow.isDestroyed()) {
+    if (logWindow.isMinimized()) {
+      logWindow.restore();
+    }
+    logWindow.show();
+    logWindow.focus();
+    logger.info("app.window", "复用已存在的日志详情窗口");
+    return;
+  }
+
+  logger.info("app.window", "创建日志详情窗口");
+  logWindow = new BrowserWindow({
+    width: 1180,
+    height: 780,
+    minWidth: 920,
+    minHeight: 640,
+    autoHideMenuBar: true,
+    title: "日志详情",
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js")
+    }
+  });
+
+  logWindow.on("close", () => {
+    logger.info("app.window", "日志详情窗口请求关闭");
+    logWindow = undefined;
+  });
+
+  await loadRendererWindow(logWindow, "logs");
+
+  logWindow.on("closed", () => {
+    logger.info("app.window", "日志详情窗口已关闭");
+    logWindow = undefined;
+  });
+};
+
 const registerIpcHandlers = (): void => {
   ipcMain.handle("settings:get", async () => serialService.getSettings());
   ipcMain.handle("settings:setApplicationMode", async (_event, mode: ApplicationMode) =>
@@ -185,8 +290,16 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("serial:setSetpoint", async (_event, value: number) =>
     serialService.setSetpoint(value)
   );
+  ipcMain.handle("chart:openWindow", async () => {
+    await createChartWindow();
+    return true;
+  });
   ipcMain.handle("trace:openWindow", async () => {
     await createTraceWindow();
+    return true;
+  });
+  ipcMain.handle("logs:openWindow", async () => {
+    await createLogWindow();
     return true;
   });
   ipcMain.handle(
@@ -200,24 +313,7 @@ const registerIpcHandlers = (): void => {
     }
   );
   ipcMain.handle("logs:getStatus", async () => logger.getLogStatus());
-  ipcMain.handle("logs:openDirectory", async () => {
-    const status = logger.getLogStatus();
-    if (!status) {
-      return false;
-    }
-
-    const result = await shell.openPath(status.directoryPath);
-    if (result) {
-      logger.error("app.logs", "打开日志目录失败", {
-        directoryPath: status.directoryPath,
-        result
-      });
-      return false;
-    }
-
-    logger.info("app.logs", "已打开日志目录", status);
-    return true;
-  });
+  ipcMain.handle("logs:getSnapshot", async () => getLogSnapshot());
 };
 
 process.on("uncaughtException", (error) => {

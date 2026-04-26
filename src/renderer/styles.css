@@ -108,6 +108,18 @@ button {
   margin: 6px 0 0;
 }
 
+.chart-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.chart-expand-button {
+  min-height: 36px;
+  padding: 0 14px;
+}
+
 .field,
 .field-grid {
   display: grid;
@@ -267,6 +279,29 @@ button {
     );
 }
 
+.chart-window-panel {
+  padding: 12px;
+}
+
+.chart-window-summary {
+  margin: 0 0 12px;
+}
+
+.chart-window-area {
+  height: calc(100vh - 178px);
+  border-radius: 22px;
+  padding: 12px;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.94), rgba(252, 242, 232, 0.86)),
+    repeating-linear-gradient(
+      90deg,
+      rgba(114, 92, 69, 0.05),
+      rgba(114, 92, 69, 0.05) 1px,
+      transparent 1px,
+      transparent 84px
+    );
+}
+
 .identification-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -394,6 +429,12 @@ button {
   justify-content: flex-end;
 }
 
+.log-meta-grid {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+}
+
 .trace-inline-stat,
 .trace-size {
   color: #6d5f52;
@@ -486,6 +527,21 @@ button {
 
 .trace-hex {
   color: #f0c887;
+}
+
+.log-block {
+  margin: 0;
+  height: calc(100vh - 170px);
+  overflow: auto;
+  padding: 14px;
+  border-radius: 14px;
+  background: #251c15;
+  color: #f6efe5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: "Cascadia Code", "Consolas", monospace;
+  line-height: 1.5;
+  font-size: 0.84rem;
 }
 
 .send-pill {

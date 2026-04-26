@@ -1,10 +1,11 @@
 import type { PidValues } from "@shared/types";
-import { buildProtocolFrame } from "@main/protocol-frame";
+import { buildPidControlCommandFrame } from "@shared/control-protocol";
 
-const formatValue = (value: number): string => value.toFixed(3);
+export const formatPidCommandPayload = (pid: PidValues): [number, number, number] => [
+  pid.p,
+  pid.i,
+  pid.d
+];
 
-export const formatPidCommandPayload = (pid: PidValues): string =>
-  `P=${formatValue(pid.p)};I=${formatValue(pid.i)};D=${formatValue(pid.d)}`;
-
-export const formatPidCommand = (pid: PidValues): Buffer =>
-  buildProtocolFrame(formatPidCommandPayload(pid));
+export const formatPidCommand = (pid: PidValues, sequence: number): Buffer =>
+  buildPidControlCommandFrame(pid, sequence);

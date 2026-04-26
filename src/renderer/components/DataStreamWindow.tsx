@@ -52,7 +52,7 @@ export const DataStreamWindow = () => {
           <div>
             <p className="trace-title">数据流详情</p>
             <p className="trace-subtitle">
-              这里只显示底层真实 TX/RX 原始分片。若文本里有控制字符，请以 HEX 为准。
+              这里会显示已经解析完成的 TX 控制命令，以及 RX 反馈数据 / 回应数据。下方第二行仍保留原始 HEX 方便联调。
             </p>
           </div>
 
