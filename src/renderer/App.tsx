@@ -33,6 +33,7 @@ export const App = () => {
     connection,
     control,
     openLoopDraft,
+    autoIdentificationCaptureMs,
     identification,
     optimization,
     parserStats,
@@ -47,6 +48,7 @@ export const App = () => {
     openTraceWindow,
     openLogWindow,
     setOpenLoopDraft,
+    setAutoIdentificationCaptureMs,
     enterOpenLoop,
     applyOpenLoopOutput,
     stopOpenLoopOutput,
@@ -133,9 +135,11 @@ export const App = () => {
           connected={connection.writable}
           control={control}
           draftOutput={openLoopDraft}
+          autoIdentificationCaptureMs={autoIdentificationCaptureMs}
           identification={identification}
           optimization={optimization}
           onSetDraftOutput={setOpenLoopDraft}
+          onSetAutoIdentificationCaptureMs={setAutoIdentificationCaptureMs}
           onSetOptimizationField={setOptimizationField}
           onEnterOpenLoop={enterOpenLoop}
           onApplyOutput={applyOpenLoopOutput}

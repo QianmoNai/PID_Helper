@@ -1,15 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  assessOptimizationCandidate,
+  assessOptimizationPrefilter,
   buildOptimizationTargets,
   calculateOptimizationScore,
   combinePerformanceMetrics,
   detectClosedLoopSettled,
   evaluateClosedLoopResponse,
   getOptimizationScoreWeights,
+  getOptimizationStrategyLabel,
   inspectClosedLoopTracking,
   generatePidCandidates,
   inspectClosedLoopSettling,
   isMeaningfulImprovement,
+  listOptimizationStrategies,
   validateOptimizationTarget
 } from "@shared/pid-optimizer";
 import type { OptimizationConfig, ParsedSample } from "@shared/types";
@@ -135,7 +139,8 @@ describe("pid optimizer", () => {
     expect(candidates[0]?.p).not.toBe(1.2);
     expect(candidates[0]?.i).toBe(0.35);
     expect(isMeaningfulImprovement(10, 9.5)).toBe(true);
-    expect(isMeaningfulImprovement(10, 9.9)).toBe(false);
+    expect(isMeaningfulImprovement(10, 9.9)).toBe(true);
+    expect(isMeaningfulImprovement(10, 10)).toBe(false);
   });
 
   it("builds three optimization targets around the configured center", () => {
@@ -145,7 +150,8 @@ describe("pid optimizer", () => {
         maxStepDelta: 6,
         swarmSize: 4,
         maxRounds: 4,
-        scoreProfile: "balanced"
+        scoreProfile: "balanced",
+        strategy: "staged"
       })
     ).toEqual([18, 24, 30]);
   });
@@ -208,6 +214,14 @@ describe("pid optimizer", () => {
     );
   });
 
+  it("lists staged tuning as the default-friendly optimization strategy", () => {
+    expect(listOptimizationStrategies().map((option) => option.value)).toEqual([
+      "staged",
+      "pso"
+    ]);
+    expect(getOptimizationStrategyLabel("staged")).toBe("分阶段整定");
+  });
+
   it("lets the score profile bias the normalized score toward different response traits", () => {
     const baseline = {
       itae: 2,
@@ -232,13 +246,78 @@ describe("pid optimizer", () => {
     ).toBeGreaterThan(calculateOptimizationScore(candidate, baseline, "balanced"));
   });
 
+  it("accepts any score improvement without unsafe overshoot", () => {
+    const bestMetrics = {
+      itae: 2,
+      overshoot: 0.02,
+      settlingTimeMs: 1_000,
+      steadyError: 0.1,
+      controlRipple: 0.12,
+      score: 1
+    };
+    const saferCandidate = {
+      itae: 1.99,
+      overshoot: 0.03,
+      settlingTimeMs: 990,
+      steadyError: 0.09,
+      controlRipple: 0.13,
+      score: 0.99
+    };
+    const overshootingCandidate = {
+      ...saferCandidate,
+      overshoot: 0.08,
+      score: 0.85
+    };
+
+    expect(assessOptimizationCandidate(bestMetrics, saferCandidate).accepted).toBe(
+      true
+    );
+    expect(
+      assessOptimizationCandidate(bestMetrics, overshootingCandidate)
+    ).toMatchObject({
+      accepted: false
+    });
+  });
+
+  it("uses the prefilter only to reject clearly unsafe candidates", () => {
+    const reference = {
+      itae: 2,
+      overshoot: 0.02,
+      settlingTimeMs: 1_000,
+      steadyError: 0.1,
+      controlRipple: 0.12,
+      score: 1
+    };
+    const neutralCandidate = {
+      itae: 2.1,
+      overshoot: 0.05,
+      settlingTimeMs: 1_050,
+      steadyError: 0.12,
+      controlRipple: 0.15,
+      score: 1.1
+    };
+    const unsafeCandidate = {
+      ...neutralCandidate,
+      overshoot: 0.16,
+      score: 0.9
+    };
+
+    expect(assessOptimizationPrefilter(reference, neutralCandidate).accepted).toBe(
+      true
+    );
+    expect(assessOptimizationPrefilter(reference, unsafeCandidate)).toMatchObject({
+      accepted: false
+    });
+  });
+
   it("rejects unsafe optimization targets", () => {
     const config: OptimizationConfig = {
       targetSetpoint: 40,
       maxStepDelta: 10,
       swarmSize: 4,
       maxRounds: 6,
-      scoreProfile: "balanced"
+      scoreProfile: "balanced",
+      strategy: "staged"
     };
 
     expect(validateOptimizationTarget(18, config)).toBe(

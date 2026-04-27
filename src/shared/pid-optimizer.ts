@@ -2,6 +2,7 @@ import type {
   OptimizationConfig,
   OptimizationScoreProfile,
   OptimizationScoreWeights,
+  OptimizationStrategy,
   ParsedSample,
   PerformanceMetrics,
   StepResponseMetrics,
@@ -32,6 +33,11 @@ interface ClosedLoopTrackingInput {
 interface CombineMetricsOptions {
   baselineMetricsList?: PerformanceMetrics[];
   scoreProfile?: OptimizationScoreProfile;
+}
+
+export interface OptimizationAcceptanceResult {
+  accepted: boolean;
+  reason: string;
 }
 
 export interface ClosedLoopSettledDiagnostics {
@@ -124,6 +130,23 @@ const scoreProfileDefinitions: Record<
   }
 };
 
+const optimizationStrategyDefinitions: Record<
+  OptimizationStrategy,
+  {
+    label: string;
+    description: string;
+  }
+> = {
+  staged: {
+    label: "分阶段整定",
+    description: "按 P -> I -> D -> 小范围微调的人工整定思路逐步试探，默认更稳、更可解释。"
+  },
+  pso: {
+    label: "PSO 粒子群",
+    description: "围绕当前 PID 做保守粒子群搜索，适合已有较好初值后继续探索。"
+  }
+};
+
 const normalizationFloors = {
   itae: 0.05,
   overshoot: 0.02,
@@ -157,6 +180,33 @@ export const listOptimizationScoreProfiles = (): Array<{
     label: definition.label,
     description: definition.description
   }));
+
+export const listOptimizationStrategies = (): Array<{
+  value: OptimizationStrategy;
+  label: string;
+  description: string;
+}> =>
+  (Object.entries(optimizationStrategyDefinitions) as Array<
+    [
+      OptimizationStrategy,
+      {
+        label: string;
+        description: string;
+      }
+    ]
+  >).map(([value, definition]) => ({
+    value,
+    label: definition.label,
+    description: definition.description
+  }));
+
+export const getOptimizationStrategyLabel = (
+  strategy: OptimizationStrategy
+): string => optimizationStrategyDefinitions[strategy].label;
+
+export const getOptimizationStrategyDescription = (
+  strategy: OptimizationStrategy
+): string => optimizationStrategyDefinitions[strategy].description;
 
 export const getOptimizationScoreProfileLabel = (
   profile: OptimizationScoreProfile
@@ -722,7 +772,124 @@ export const isMeaningfulImprovement = (
     return candidateScore < baselineScore;
   }
 
-  return (baselineScore - candidateScore) / baselineScore >= 0.03;
+  return candidateScore < baselineScore;
+};
+
+const formatRatioPercent = (value: number): string =>
+  `${(value * 100).toFixed(1)}%`;
+
+export const assessOptimizationCandidate = (
+  currentBestMetrics: PerformanceMetrics,
+  candidateMetrics: PerformanceMetrics
+): OptimizationAcceptanceResult => {
+  if (!isMeaningfulImprovement(currentBestMetrics.score, candidateMetrics.score)) {
+    return {
+      accepted: false,
+      reason: "该粒子综合评分未优于当前最佳，已回退"
+    };
+  }
+
+  const overshootLimit =
+    currentBestMetrics.overshoot +
+    Math.max(currentBestMetrics.overshoot * 0.2, 0.03);
+  if (candidateMetrics.overshoot > overshootLimit) {
+    return {
+      accepted: false,
+      reason: `该粒子超调由 ${formatRatioPercent(
+        currentBestMetrics.overshoot
+      )} 增至 ${formatRatioPercent(candidateMetrics.overshoot)}，超过安全门限，已回退`
+    };
+  }
+
+  const rippleLimit =
+    currentBestMetrics.controlRipple +
+    Math.max(currentBestMetrics.controlRipple * 0.25, 0.03);
+  if (candidateMetrics.controlRipple > rippleLimit) {
+    return {
+      accepted: false,
+      reason: `该粒子控制输出波动由 ${currentBestMetrics.controlRipple.toFixed(
+        4
+      )} 增至 ${candidateMetrics.controlRipple.toFixed(4)}，超过安全门限，已回退`
+    };
+  }
+
+  const steadyErrorLimit =
+    currentBestMetrics.steadyError +
+    Math.max(currentBestMetrics.steadyError * 0.3, 0.05);
+  if (candidateMetrics.steadyError > steadyErrorLimit) {
+    return {
+      accepted: false,
+      reason: `该粒子稳态误差由 ${currentBestMetrics.steadyError.toFixed(
+        4
+      )} 增至 ${candidateMetrics.steadyError.toFixed(4)}，超过安全门限，已回退`
+    };
+  }
+
+  return {
+    accepted: true,
+    reason: "该粒子评分有明确提升，且超调/波动未超过安全门限，已保留"
+  };
+};
+
+export const assessOptimizationPrefilter = (
+  referenceMetrics: PerformanceMetrics,
+  candidateMetrics: PerformanceMetrics,
+  scoreProfile: OptimizationScoreProfile = "conservative"
+): OptimizationAcceptanceResult => {
+  const overshootLimit =
+    referenceMetrics.overshoot +
+    Math.max(referenceMetrics.overshoot * 0.6, 0.08);
+  if (candidateMetrics.overshoot > overshootLimit) {
+    return {
+      accepted: false,
+      reason: `快速预筛未通过：超调由 ${formatRatioPercent(
+        referenceMetrics.overshoot
+      )} 增至 ${formatRatioPercent(candidateMetrics.overshoot)}`
+    };
+  }
+
+  const rippleLimit =
+    referenceMetrics.controlRipple +
+    Math.max(referenceMetrics.controlRipple * 0.75, 0.08);
+  if (candidateMetrics.controlRipple > rippleLimit) {
+    return {
+      accepted: false,
+      reason: `快速预筛未通过：控制输出波动由 ${referenceMetrics.controlRipple.toFixed(
+        4
+      )} 增至 ${candidateMetrics.controlRipple.toFixed(4)}`
+    };
+  }
+
+  const steadyErrorLimit =
+    referenceMetrics.steadyError +
+    Math.max(referenceMetrics.steadyError * 1.0, 0.25);
+  if (candidateMetrics.steadyError > steadyErrorLimit) {
+    return {
+      accepted: false,
+      reason: `快速预筛未通过：稳态误差由 ${referenceMetrics.steadyError.toFixed(
+        4
+      )} 增至 ${candidateMetrics.steadyError.toFixed(4)}`
+    };
+  }
+
+  const normalizedScore = calculateOptimizationScore(
+    candidateMetrics,
+    referenceMetrics,
+    scoreProfile
+  );
+  if (normalizedScore > 1.45) {
+    return {
+      accepted: false,
+      reason: `快速预筛未通过：单点综合评分变为基线的 ${normalizedScore.toFixed(
+        2
+      )} 倍`
+    };
+  }
+
+  return {
+    accepted: true,
+    reason: "快速预筛通过，继续完整三点测试"
+  };
 };
 
 export const validateOptimizationTarget = (

@@ -61,20 +61,24 @@ const createInitializationBounds = (
 ): PidBounds => {
   const around = (
     value: number,
-    fallbackSpan: number,
+    decreaseRatio: number,
+    increaseRatio: number,
+    fallbackDecrease: number,
+    fallbackIncrease: number,
     bounds: [number, number]
   ): [number, number] => {
-    const span = Math.max(Math.abs(value) * 0.6, fallbackSpan);
+    const decreaseSpan = Math.max(Math.abs(value) * decreaseRatio, fallbackDecrease);
+    const increaseSpan = Math.max(Math.abs(value) * increaseRatio, fallbackIncrease);
     return [
-      Number(clamp(value - span, bounds[0], bounds[1]).toFixed(3)),
-      Number(clamp(value + span, bounds[0], bounds[1]).toFixed(3))
+      Number(clamp(value - decreaseSpan, bounds[0], bounds[1]).toFixed(3)),
+      Number(clamp(value + increaseSpan, bounds[0], bounds[1]).toFixed(3))
     ];
   };
 
   return {
-    p: around(seedPid.p, 0.35, positionBounds.p),
-    i: around(seedPid.i, 0.25, positionBounds.i),
-    d: around(seedPid.d, 0.05, positionBounds.d)
+    p: around(seedPid.p, 0.35, 0.2, 0.18, 0.1, positionBounds.p),
+    i: around(seedPid.i, 0.45, 0.15, 0.12, 0.06, positionBounds.i),
+    d: around(seedPid.d, 0.35, 0.2, 0.025, 0.015, positionBounds.d)
   };
 };
 
@@ -84,22 +88,22 @@ const createPositionBounds = (
 ): PidBounds => ({
   p: [
     Number((minimumPid.p ?? 0).toFixed(3)),
-    Number(Math.max(seedPid.p * 2.5 + 1.2, (minimumPid.p ?? 0) + 1.2).toFixed(3))
+    Number(Math.max(seedPid.p * 1.75 + 0.35, (minimumPid.p ?? 0) + 0.45).toFixed(3))
   ],
   i: [
     Number((minimumPid.i ?? 0).toFixed(3)),
-    Number(Math.max(seedPid.i * 2.5 + 0.8, (minimumPid.i ?? 0) + 0.8).toFixed(3))
+    Number(Math.max(seedPid.i * 1.55 + 0.18, (minimumPid.i ?? 0) + 0.25).toFixed(3))
   ],
   d: [
     Number((minimumPid.d ?? 0).toFixed(3)),
-    Number(Math.max(seedPid.d * 3 + 0.15, (minimumPid.d ?? 0) + 0.15).toFixed(3))
+    Number(Math.max(seedPid.d * 1.6 + 0.04, (minimumPid.d ?? 0) + 0.06).toFixed(3))
   ]
 });
 
 const createVelocityBounds = (bounds: PidBounds): PidBounds => {
   const fromSpan = ([min, max]: [number, number]): [number, number] => {
-    const span = Math.max(max - min, 0.1);
-    const velocity = Number((span * 0.12).toFixed(3));
+    const span = Math.max(max - min, 0.02);
+    const velocity = Number((span * 0.055).toFixed(3));
     return [-velocity, velocity];
   };
 
@@ -119,9 +123,9 @@ export const createDefaultPsoOptions = (
 
   return {
     swarmSize,
-    inertia: 0.72,
-    cognitive: 1.35,
-    social: 1.45,
+    inertia: 0.45,
+    cognitive: 0.9,
+    social: 0.95,
     positionBounds,
     velocityBounds: createVelocityBounds(positionBounds)
   };

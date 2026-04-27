@@ -72,10 +72,20 @@ export interface IdentificationResult {
   timeConstantMs: number;
 }
 
+export interface IdentificationQuality {
+  steady: boolean;
+  reason: string;
+  elapsedMs: number;
+  observedAmplitude: number;
+  captureDurationMs: number;
+  message: string;
+}
+
 export interface IdentificationSession {
   status: IdentificationStatus;
   message: string;
   result?: IdentificationResult;
+  quality?: IdentificationQuality;
   updatedAt?: number;
 }
 
@@ -113,6 +123,8 @@ export type OptimizationScoreProfile =
   | "conservative"
   | "actuator-friendly";
 
+export type OptimizationStrategy = "staged" | "pso";
+
 export interface OptimizationScoreWeights {
   itae: number;
   overshoot: number;
@@ -127,6 +139,7 @@ export interface OptimizationConfig {
   swarmSize: number;
   maxRounds: number;
   scoreProfile: OptimizationScoreProfile;
+  strategy: OptimizationStrategy;
 }
 
 export interface OptimizationTrialResult {

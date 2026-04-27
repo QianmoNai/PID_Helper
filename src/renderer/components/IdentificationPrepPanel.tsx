@@ -9,7 +9,10 @@ import {
   getOptimizationScoreProfileDescription,
   getOptimizationScoreProfileLabel,
   getOptimizationScoreWeights,
-  listOptimizationScoreProfiles
+  getOptimizationStrategyDescription,
+  getOptimizationStrategyLabel,
+  listOptimizationScoreProfiles,
+  listOptimizationStrategies
 } from "@shared/pid-optimizer";
 
 interface IdentificationPrepPanelProps {
@@ -17,9 +20,11 @@ interface IdentificationPrepPanelProps {
   connected: boolean;
   control: ControlSnapshot;
   draftOutput: number;
+  autoIdentificationCaptureMs: number;
   identification: IdentificationSession;
   optimization: OptimizationSession;
   onSetDraftOutput(value: number): void;
+  onSetAutoIdentificationCaptureMs(value: number): void;
   onSetOptimizationField<K extends keyof OptimizationConfig>(
     field: K,
     value: OptimizationConfig[K]
@@ -47,9 +52,11 @@ export const IdentificationPrepPanel = ({
   connected,
   control,
   draftOutput,
+  autoIdentificationCaptureMs,
   identification,
   optimization,
   onSetDraftOutput,
+  onSetAutoIdentificationCaptureMs,
   onSetOptimizationField,
   onEnterOpenLoop,
   onApplyOutput,
@@ -61,6 +68,11 @@ export const IdentificationPrepPanel = ({
   onStopClosedLoopOptimization
 }: IdentificationPrepPanelProps) => {
   const scoreProfileOptions = listOptimizationScoreProfiles();
+  const strategyOptions = listOptimizationStrategies();
+  const strategyLabel = getOptimizationStrategyLabel(optimization.config.strategy);
+  const strategyDescription = getOptimizationStrategyDescription(
+    optimization.config.strategy
+  );
   const scoreProfileLabel = getOptimizationScoreProfileLabel(
     optimization.config.scoreProfile
   );
@@ -74,7 +86,7 @@ export const IdentificationPrepPanel = ({
       : "当前界面已切换为位置环调节背景，便于按位置目标、位置响应来组织联调。";
   const identificationHint =
     applicationMode === "speed-loop"
-      ? "一键自动辨识会用开环阶跃给出速度环 PID 初值；闭环自动优化会在闭环模式下用 PSO 粒子群搜索 PID，并围绕测试目标值做负偏位置、目标位置、正偏位置这三个阶跃测试，综合评分更优才会保留。"
+      ? "一键自动辨识会用开环阶跃给出速度环 PID 初值；闭环自动优化可选择分阶段整定或 PSO 粒子群，并围绕测试目标值做负偏位置、目标位置、正偏位置这三个阶跃测试，综合评分更优才会保留。"
       : "当前已切换到位置环背景。现有自动辨识与闭环自动优化仍复用单回路阶跃辨识与跟踪评分流程，可作为位置环联调参考，但不等同于串级位置环专用辨识。";
   const optimizationHint =
     applicationMode === "speed-loop"
@@ -124,6 +136,11 @@ export const IdentificationPrepPanel = ({
       : optimization.result || optimization.latestTrial
         ? "最近一次闭环自动优化结果如下。"
         : "等待执行闭环自动优化。";
+  const identificationCaptureSeconds = autoIdentificationCaptureMs / 1000;
+  const identificationCaptureHint =
+    applicationMode === "speed-loop"
+      ? `自动辨识会固定采样 ${identificationCaptureSeconds.toFixed(1)} 秒后计算速度环 PID 初值；稳态检测只作为采样质量提示，不再决定是否结束。`
+      : `自动辨识会固定采样 ${identificationCaptureSeconds.toFixed(1)} 秒后计算位置环 PID 初值；若质量提示未完全稳定，可以适当延长采样时长。`;
 
   return (
     <section className="panel identification-panel">
@@ -153,8 +170,8 @@ export const IdentificationPrepPanel = ({
           <strong>{identification.status}</strong>
         </div>
         <div className="metric-card">
-          <span>优化状态</span>
-          <strong>{optimization.status}</strong>
+          <span>辨识采样时长</span>
+          <strong>{identificationCaptureSeconds.toFixed(1)}s</strong>
         </div>
       </div>
 
@@ -186,9 +203,25 @@ export const IdentificationPrepPanel = ({
             onChange={(event) => onSetDraftOutput(Number(event.target.value))}
           />
         </label>
+
+        <label className="field">
+          <span>自动辨识采样时长（秒）</span>
+          <input
+            className="number-input"
+            type="number"
+            step="0.5"
+            min={1.5}
+            max={30}
+            value={identificationCaptureSeconds}
+            onChange={(event) =>
+              onSetAutoIdentificationCaptureMs(Number(event.target.value) * 1000)
+            }
+          />
+        </label>
       </div>
 
       <p className="inline-hint">{identificationHint}</p>
+      <p className="inline-hint">{identificationCaptureHint}</p>
 
       {identification.result ? (
         <div className="identification-grid">
@@ -214,6 +247,13 @@ export const IdentificationPrepPanel = ({
               {identification.result.deadTimeMs}ms / {identification.result.timeConstantMs}ms
             </strong>
           </div>
+          {identification.quality ? (
+            <div className="metric-card">
+              <span>采样质量</span>
+              <strong>{identification.quality.steady ? "已稳定" : "未完全稳定"}</strong>
+              <span>{identification.quality.message}</span>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -416,7 +456,27 @@ export const IdentificationPrepPanel = ({
 
           <div className="field-grid optimization-grid">
             <label className="field">
-              <span>粒子数量</span>
+              <span>优化策略</span>
+              <select
+                className="number-input"
+                value={optimization.config.strategy}
+                onChange={(event) =>
+                  onSetOptimizationField(
+                    "strategy",
+                    event.target.value as OptimizationConfig["strategy"]
+                  )
+                }
+              >
+                {strategyOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="field">
+              <span>PSO 粒子数量</span>
               <input
                 className="number-input"
                 type="number"
@@ -424,6 +484,7 @@ export const IdentificationPrepPanel = ({
                 min={2}
                 max={8}
                 value={optimization.config.swarmSize}
+                disabled={optimization.config.strategy !== "pso"}
                 onChange={(event) =>
                   onSetOptimizationField("swarmSize", Number(event.target.value))
                 }
@@ -431,7 +492,7 @@ export const IdentificationPrepPanel = ({
             </label>
 
             <label className="field">
-              <span>最大迭代数</span>
+              <span>PSO 最大迭代数</span>
               <input
                 className="number-input"
                 type="number"
@@ -439,6 +500,7 @@ export const IdentificationPrepPanel = ({
                 min={1}
                 max={12}
                 value={optimization.config.maxRounds}
+                disabled={optimization.config.strategy !== "pso"}
                 onChange={(event) =>
                   onSetOptimizationField("maxRounds", Number(event.target.value))
                 }
@@ -468,7 +530,10 @@ export const IdentificationPrepPanel = ({
 
           <p className="inline-hint">{optimizationHint}</p>
           <p className="inline-hint">
-            粒子和迭代数推荐组合：快速试跑 `4 / 3`，常规推荐 `5 / 4`，更细一点 `6 / 4`。
+            当前策略：{strategyLabel}。{strategyDescription}
+          </p>
+          <p className="inline-hint">
+            {"分阶段整定按 P -> I -> D -> 小范围微调执行；PSO 会采用保守小步搜索，并先做单点快速预筛。"}
           </p>
           <p className="inline-hint">
             当前模板：{scoreProfileLabel}。{scoreProfileDescription}
@@ -490,8 +555,8 @@ export const IdentificationPrepPanel = ({
               <strong>{optimization.activeTask === "optimization" ? optimization.round : "--"}</strong>
             </div>
             <div className="metric-card">
-              <span>粒子数量</span>
-              <strong>{optimization.config.swarmSize}</strong>
+              <span>优化策略</span>
+              <strong>{strategyLabel}</strong>
             </div>
             <div className="metric-card">
               <span>评分模板</span>

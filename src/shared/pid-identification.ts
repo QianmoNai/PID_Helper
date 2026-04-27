@@ -27,6 +27,11 @@ interface StepResponseTimeline {
   postStepSamples: ParsedSample[];
 }
 
+interface DenoisedSample {
+  sample: ParsedSample;
+  actual: number;
+}
+
 export interface StepSteadyStateResult {
   steady: boolean;
   elapsedMs: number;
@@ -46,6 +51,40 @@ const average = (values: number[]): number =>
 
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
+
+const CONSERVATIVE_LAMBDA_DEAD_TIME_FACTOR = 3.5;
+const CONSERVATIVE_LAMBDA_TIME_CONSTANT_FACTOR = 0.95;
+const CONSERVATIVE_LAMBDA_MIN_MS = 150;
+const CONSERVATIVE_INTEGRAL_TIME_FACTOR = 4.8;
+const CONSERVATIVE_INTEGRAL_TIME_MIN_SECONDS = 3;
+const CONSERVATIVE_DERIVATIVE_TIME_FACTOR = 0.75;
+
+const median = (values: number[]): number => {
+  const sorted = [...values].sort((left, right) => left - right);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
+};
+
+const standardDeviation = (values: number[]): number => {
+  if (values.length < 2) {
+    return 0;
+  }
+
+  const center = average(values);
+  const variance =
+    values.reduce((sum, value) => sum + (value - center) ** 2, 0) / values.length;
+  return Math.sqrt(variance);
+};
+
+const trimmedAverage = (values: number[]): number => {
+  if (values.length <= 4) {
+    return average(values);
+  }
+
+  const sorted = [...values].sort((left, right) => left - right);
+  const trimCount = Math.max(1, Math.floor(sorted.length * 0.15));
+  const trimmed = sorted.slice(trimCount, sorted.length - trimCount);
+  return average(trimmed.length > 0 ? trimmed : sorted);
+};
 
 const byTime = (
   left: ParsedSample,
@@ -142,7 +181,41 @@ const averageSampleIntervalMs = (
   return count > 0 ? total / count : 0;
 };
 
-const observedAmplitude = (baselineValue: number, postStepSamples: ParsedSample[]): number => {
+const medianDenoiseSamples = (samples: ParsedSample[], radius = 2): DenoisedSample[] => {
+  if (samples.length === 0) {
+    return [];
+  }
+
+  return samples.map((sample, index) => {
+    const start = Math.max(0, index - radius);
+    const end = Math.min(samples.length, index + radius + 1);
+    return {
+      sample,
+      actual: median(samples.slice(start, end).map((candidate) => candidate.actual))
+    };
+  });
+};
+
+const denoiseSamples = (samples: ParsedSample[]): DenoisedSample[] => {
+  const medianFiltered = medianDenoiseSamples(samples);
+  if (medianFiltered.length === 0) {
+    return [];
+  }
+
+  let ema = medianFiltered[0]!.actual;
+  const alpha = 0.42;
+
+  return samples.map((sample, index) => {
+    const filtered = medianFiltered[index]?.actual ?? sample.actual;
+    ema += (filtered - ema) * alpha;
+    return {
+      sample,
+      actual: ema
+    };
+  });
+};
+
+const observedAmplitude = (baselineValue: number, postStepSamples: DenoisedSample[]): number => {
   const actualValues = postStepSamples.map((sample) => sample.actual);
   const maxValue = Math.max(...actualValues);
   const minValue = Math.min(baselineValue, ...actualValues);
@@ -183,8 +256,14 @@ export const detectStepSteadyState = ({
     };
   }
 
-  const initialValue = average(baselineSamples.map((sample) => sample.actual));
-  const amplitude = observedAmplitude(initialValue, postStepSamples);
+  const denoisedBaselineSamples = denoiseSamples(baselineSamples);
+  const denoisedPostStepSamples = denoiseSamples(postStepSamples);
+  const baselineActualValues = baselineSamples.map((sample) => sample.actual);
+  const baselineNoise = standardDeviation(baselineActualValues);
+  const initialValue = trimmedAverage(
+    denoisedBaselineSamples.map((sample) => sample.actual)
+  );
+  const amplitude = observedAmplitude(initialValue, denoisedPostStepSamples);
   const sampleIntervalMs = averageSampleIntervalMs(
     postStepSamples,
     timeDomain.getSampleTime
@@ -213,8 +292,8 @@ export const detectStepSteadyState = ({
   }
 
   const recentWindowStart = lastTimestamp - steadyWindowMs;
-  const recentSamples = postStepSamples.filter(
-    (sample) => timeDomain.getSampleTime(sample) >= recentWindowStart
+  const recentSamples = denoisedPostStepSamples.filter(
+    (sample) => timeDomain.getSampleTime(sample.sample) >= recentWindowStart
   );
 
   if (recentSamples.length < minimumSettledSamples) {
@@ -227,14 +306,20 @@ export const detectStepSteadyState = ({
   }
 
   const recentValues = recentSamples.map((sample) => sample.actual);
+  const recentRawValues = recentSamples.map((sample) => sample.sample.actual);
   const recentRange = Math.max(...recentValues) - Math.min(...recentValues);
   const splitIndex = Math.max(1, Math.floor(recentValues.length / 2));
-  const firstHalfAverage = average(recentValues.slice(0, splitIndex));
-  const secondHalfAverage = average(recentValues.slice(splitIndex));
+  const firstHalfAverage = trimmedAverage(recentValues.slice(0, splitIndex));
+  const secondHalfAverage = trimmedAverage(recentValues.slice(splitIndex));
   const recentDrift = Math.abs(secondHalfAverage - firstHalfAverage);
-  const rangeThreshold = Math.max(amplitude * 0.06, 0.05);
-  const driftThreshold = Math.max(amplitude * 0.03, 0.03);
-  const steady = recentRange <= rangeThreshold && recentDrift <= driftThreshold;
+  const recentNoise = standardDeviation(recentRawValues);
+  const rangeThreshold = Math.max(amplitude * 0.25, recentNoise * 3, baselineNoise * 6, 0.12);
+  const driftThreshold = Math.max(amplitude * 0.05, recentNoise * 0.85, baselineNoise * 3, 0.05);
+  const noiseThreshold = Math.max(amplitude * 0.55, baselineNoise * 10, 0.35);
+  const steady =
+    recentRange <= rangeThreshold &&
+    recentDrift <= driftThreshold &&
+    recentNoise <= noiseThreshold;
 
   return {
     steady,
@@ -265,7 +350,8 @@ export const estimatePidFromStepResponse = ({
     throw new Error("无法提取足够的阶跃响应数据");
   }
 
-  const initialValue = average(baselineSamples.map((sample) => sample.actual));
+  const denoisedPostStepSamples = medianDenoiseSamples(postStepSamples, 1);
+  const initialValue = trimmedAverage(baselineSamples.map((sample) => sample.actual));
   const lastPostStepSample = postStepSamples.at(-1);
   const lastTimestamp = lastPostStepSample
     ? timeDomain.getSampleTime(lastPostStepSample)
@@ -273,7 +359,7 @@ export const estimatePidFromStepResponse = ({
   const tailSamples = postStepSamples.filter(
     (sample) => lastTimestamp - timeDomain.getSampleTime(sample) <= tailDurationMs
   );
-  const finalValue = average(tailSamples.map((sample) => sample.actual));
+  const finalValue = trimmedAverage(tailSamples.map((sample) => sample.actual));
 
   const deltaY = finalValue - initialValue;
   if (!Number.isFinite(deltaY) || deltaY <= 0.2) {
@@ -287,27 +373,37 @@ export const estimatePidFromStepResponse = ({
   const target10 = initialValue + deltaY * 0.1;
   const target63 = initialValue + deltaY * 0.632;
 
-  const sampleAt10 = postStepSamples.find((sample) => sample.actual >= target10);
-  const sampleAt63 = postStepSamples.find((sample) => sample.actual >= target63);
+  const sampleAt10 = denoisedPostStepSamples.find((sample) => sample.actual >= target10);
+  const sampleAt63 = denoisedPostStepSamples.find((sample) => sample.actual >= target63);
 
   if (!sampleAt10 || !sampleAt63) {
     throw new Error("响应曲线未达到有效阈值，无法估算动态参数");
   }
 
-  const t10 = timeDomain.getSampleTime(sampleAt10) - timeDomain.stepStartedAt;
-  const t63 = timeDomain.getSampleTime(sampleAt63) - timeDomain.stepStartedAt;
+  const t10 = timeDomain.getSampleTime(sampleAt10.sample) - timeDomain.stepStartedAt;
+  const t63 = timeDomain.getSampleTime(sampleAt63.sample) - timeDomain.stepStartedAt;
   const timeConstantMs = Math.max((t63 - t10) / 0.895, 120);
   const deadTimeMs = Math.max(t10 - timeConstantMs * 0.105, 0);
 
-  const lambdaMs = Math.max(deadTimeMs * 3, timeConstantMs * 0.8, 250);
+  const lambdaMs = Math.max(
+    deadTimeMs * CONSERVATIVE_LAMBDA_DEAD_TIME_FACTOR,
+    timeConstantMs * CONSERVATIVE_LAMBDA_TIME_CONSTANT_FACTOR,
+    CONSERVATIVE_LAMBDA_MIN_MS
+  );
   const kp =
     (timeConstantMs + 0.5 * deadTimeMs) /
     (processGain * (lambdaMs + 0.5 * deadTimeMs));
-  const tiSeconds = (timeConstantMs + 0.5 * deadTimeMs) / 1000;
+  const tiSeconds =
+    Math.max(
+      ((timeConstantMs + 0.5 * deadTimeMs) / 1000) *
+        CONSERVATIVE_INTEGRAL_TIME_FACTOR,
+      CONSERVATIVE_INTEGRAL_TIME_MIN_SECONDS
+    );
   const tdSeconds =
-    (timeConstantMs * deadTimeMs) /
-    Math.max(2 * timeConstantMs + deadTimeMs, 1) /
-    1000;
+    ((timeConstantMs * deadTimeMs) /
+      Math.max(2 * timeConstantMs + deadTimeMs, 1) /
+      1000) *
+    CONSERVATIVE_DERIVATIVE_TIME_FACTOR;
 
   return {
     recommendedPid: toPidValues(kp, tiSeconds, tdSeconds),

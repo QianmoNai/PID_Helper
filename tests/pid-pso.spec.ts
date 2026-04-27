@@ -65,10 +65,28 @@ describe("pid pso", () => {
     );
 
     expect(options.positionBounds).toEqual({
-      p: [0.08, 4.2],
-      i: [0.015, 1.675],
-      d: [0.01, 0.39]
+      p: [0.08, 2.45],
+      i: [0.015, 0.722],
+      d: [0.01, 0.168]
     });
+  });
+
+  it("uses conservative movement defaults to avoid aggressive PID jumps", () => {
+    const options = createDefaultPsoOptions(
+      {
+        p: 1.2,
+        i: 0.35,
+        d: 0.08
+      },
+      4
+    );
+
+    expect(options.inertia).toBe(0.45);
+    expect(options.cognitive).toBe(0.9);
+    expect(options.social).toBe(0.95);
+    expect(options.velocityBounds.p[1]).toBeLessThanOrEqual(0.14);
+    expect(options.velocityBounds.i[1]).toBeLessThanOrEqual(0.04);
+    expect(options.velocityBounds.d[1]).toBeLessThanOrEqual(0.01);
   });
 
   it("updates the particle best score when a better score is recorded", () => {
