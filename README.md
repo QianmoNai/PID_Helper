@@ -1,15 +1,15 @@
 # PID Helper
 
 <p align="center">
-  <img src="https://github.com/QianmoNai/PID_Helper/raw/main/docs/1.png" alt="PID Helper 截图 1" width="900" />
+  <img src="./docs/1.png?raw=true" alt="PID Helper 截图 1" width="900" />
 </p>
 
 <p align="center">
-  <img src="https://github.com/QianmoNai/PID_Helper/raw/main/docs/2.png" alt="PID Helper 截图 2" width="900" />
+  <img src="./docs/2.png?raw=true" alt="PID Helper 截图 2" width="900" />
 </p>
 
 <p align="center">
-  <img src="https://github.com/QianmoNai/PID_Helper/raw/main/docs/3.png" alt="PID Helper 截图 3" width="900" />
+  <img src="./docs/3.png?raw=true" alt="PID Helper 截图 3" width="900" />
 </p>
 
 PID 串口调参助手是一个基于 Electron、React、TypeScript 的桌面工具，用于通过串口连接下位机，实时观察 `target / actual / input / error` 数据流，并完成 PID 参数下发、自动辨识、阶跃响应测试和闭环自动优化。
