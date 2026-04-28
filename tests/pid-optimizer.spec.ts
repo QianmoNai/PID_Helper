@@ -7,6 +7,7 @@ import {
   combinePerformanceMetrics,
   detectClosedLoopSettled,
   evaluateClosedLoopResponse,
+  generateStagedProportionalCandidates,
   getOptimizationScoreWeights,
   getOptimizationStrategyLabel,
   inspectClosedLoopTracking,
@@ -141,6 +142,27 @@ describe("pid optimizer", () => {
     expect(isMeaningfulImprovement(10, 9.5)).toBe(true);
     expect(isMeaningfulImprovement(10, 9.9)).toBe(true);
     expect(isMeaningfulImprovement(10, 10)).toBe(false);
+  });
+
+  it("keeps integral and derivative terms unchanged while staging proportional candidates", () => {
+    const candidates = generateStagedProportionalCandidates(
+      {
+        p: 1.2,
+        i: 0.18,
+        d: 0.04
+      },
+      {
+        p: 0.08,
+        i: 0.015,
+        d: 0.01
+      }
+    );
+
+    expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates.every((candidate) => candidate.i === 0.18)).toBe(true);
+    expect(candidates.every((candidate) => candidate.d === 0.04)).toBe(true);
+    expect(candidates.some((candidate) => candidate.p > 1.2)).toBe(true);
+    expect(candidates.some((candidate) => candidate.p < 1.2)).toBe(true);
   });
 
   it("builds three optimization targets around the configured center", () => {

@@ -31,6 +31,7 @@ import {
   combinePerformanceMetrics,
   evaluateClosedLoopResponse,
   evaluateStepResponseMetrics,
+  generateStagedProportionalCandidates,
   getOptimizationScoreProfileLabel,
   inspectClosedLoopSettling,
   inspectClosedLoopTracking,
@@ -1891,33 +1892,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           }
         };
 
-        const pOnlyCandidate = clampPidForOptimization(
-          {
-            p: baselinePid.p,
-            i: optimizationMinimumPid.i,
-            d: optimizationMinimumPid.d
-          },
-          optimizationMinimumPid
-        );
-        if (pidKey(pOnlyCandidate) !== pidKey(stagePid)) {
-          await testCandidate(pOnlyCandidate, "P 阶段：关闭 I/D，建立 P-only 起点", true);
-        }
-
         const pCandidates = uniquePidCandidates(
-          [0.75, 0.9, 1.1, 1.25].map((ratio) =>
-            clampPidForOptimization(
-              {
-                ...stagePid,
-                p: stagePid.p * ratio,
-                i: optimizationMinimumPid.i,
-                d: optimizationMinimumPid.d
-              },
-              optimizationMinimumPid
-            )
-          )
+          generateStagedProportionalCandidates(stagePid, optimizationMinimumPid)
         );
         for (const candidate of pCandidates) {
-          await testCandidate(candidate, "P 阶段：只调整比例增益");
+          await testCandidate(candidate, "P 阶段：保留 I/D，只调整比例增益");
         }
 
         const iSeeds = uniquePidCandidates(
@@ -1930,7 +1909,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
               {
                 ...stagePid,
                 i,
-                d: optimizationMinimumPid.d
+                d: stagePid.d
               },
               optimizationMinimumPid
             )

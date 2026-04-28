@@ -764,6 +764,33 @@ export const generatePidCandidates = (
   }));
 };
 
+export const generateStagedProportionalCandidates = (
+  currentPid: PidValues,
+  minimumPid: PidValues = { p: 0, i: 0, d: 0 },
+  ratios = [0.85, 0.95, 1.05, 1.15, 1.3]
+): PidValues[] => {
+  const seen = new Set<string>();
+
+  return ratios
+    .map((ratio) => ({
+      p: Number(clamp(currentPid.p * ratio, minimumPid.p, 500).toFixed(3)),
+      i: Number(clamp(currentPid.i, minimumPid.i, 500).toFixed(3)),
+      d: Number(clamp(currentPid.d, minimumPid.d, 500).toFixed(3))
+    }))
+    .filter((candidate) => {
+      const key = `${candidate.p.toFixed(3)}:${candidate.i.toFixed(3)}:${candidate.d.toFixed(3)}`;
+      const isCurrent =
+        candidate.p === currentPid.p &&
+        candidate.i === currentPid.i &&
+        candidate.d === currentPid.d;
+      if (seen.has(key) || isCurrent) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+};
+
 export const isMeaningfulImprovement = (
   baselineScore: number,
   candidateScore: number
