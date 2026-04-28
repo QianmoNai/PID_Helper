@@ -1,5 +1,11 @@
 # PID Helper
 
+![PID Helper 截图 1](docs/1.png)
+
+![PID Helper 截图 2](docs/2.png)
+
+![PID Helper 截图 3](docs/3.png)
+
 PID 串口调参助手是一个基于 Electron、React、TypeScript 的桌面工具，用于通过串口连接下位机，实时观察 `target / actual / input / error` 数据流，并完成 PID 参数下发、自动辨识、阶跃响应测试和闭环自动优化。
 
 当前界面支持两种应用背景：
