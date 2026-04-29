@@ -92,6 +92,25 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 - `setpoint` 按 `float32 little-endian` 读取
 - 返回 `ACK(SP)`
 
+### 2.5 应用背景
+
+帧结构：
+
+```text
+AA 55 05 seq appmode 0.0 0.0 sum
+```
+
+其中：
+
+- `appmode=0.0f`：速度环 PID 调节模式
+- `appmode=1.0f`：位置环 PID 调节模式
+
+要求：
+
+- 收到后切换当前被调节的 PID 对象
+- 该命令只表示调参背景，不等同于开环/闭环 `MODE`
+- 返回 `ACK(APPMODE)`
+
 ## 3. 下位机必须返回的 ACK
 
 ACK 帧结构：
@@ -114,6 +133,7 @@ ACK 帧结构：
 - `2` => MODE
 - `3` => OUT
 - `4` => SP
+- `5` => APPMODE
 
 建议：
 
@@ -172,6 +192,7 @@ int preFrame[7] = {
 | 固定输出 | OUT 命令 + OUT ACK |
 | 恢复闭环 | MODE(closed) + MODE ACK |
 | 目标值设置 | SP 命令 + SP ACK |
+| 应用背景切换 | APPMODE 命令 + APPMODE ACK |
 | 自动辨识 | MODE / OUT / PID + 连续采样 |
 | 阶跃响应测试 | PID / SP + 连续采样 |
 | 闭环自动优化 | PID / SP + 连续采样 |
@@ -184,6 +205,7 @@ int preFrame[7] = {
 4. 发送 MODE 后，下位机能返回正确 ACK
 5. 发送 OUT 后，下位机能返回正确 ACK
 6. 发送 SP 后，下位机能返回正确 ACK
-7. 开环下 `actual` 能随 `OUT` 变化
-8. 闭环下 `target` 能随 `SP` 变化
-9. 反馈里的 `kp / ki / kd` 必须是真实生效值
+7. 发送 APPMODE 后，下位机能返回正确 ACK，并切换当前 PID 调节背景
+8. 开环下 `actual` 能随 `OUT` 变化
+9. 闭环下 `target` 能随 `SP` 变化
+10. 反馈里的 `kp / ki / kd` 必须是真实生效值

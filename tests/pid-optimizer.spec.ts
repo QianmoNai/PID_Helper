@@ -7,6 +7,8 @@ import {
   combinePerformanceMetrics,
   detectClosedLoopSettled,
   evaluateClosedLoopResponse,
+  generateStagedDerivativeCandidates,
+  generateStagedIntegralCandidates,
   generateStagedProportionalCandidates,
   getOptimizationScoreWeights,
   getOptimizationStrategyLabel,
@@ -159,10 +161,123 @@ describe("pid optimizer", () => {
     );
 
     expect(candidates.length).toBeGreaterThan(0);
+    expect(candidates).toHaveLength(6);
     expect(candidates.every((candidate) => candidate.i === 0.18)).toBe(true);
     expect(candidates.every((candidate) => candidate.d === 0.04)).toBe(true);
     expect(candidates.some((candidate) => candidate.p > 1.2)).toBe(true);
     expect(candidates.some((candidate) => candidate.p < 1.2)).toBe(true);
+    expect(candidates.map((candidate) => candidate.p)).toEqual([
+      0.96,
+      1.02,
+      1.08,
+      1.32,
+      1.38,
+      1.44
+    ]);
+  });
+
+  it("preserves small integral and derivative values while staging proportional candidates", () => {
+    const candidates = generateStagedProportionalCandidates({
+      p: 0.125685,
+      i: 0.0003969,
+      d: 0.00002646
+    });
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.every((candidate) => candidate.i === 0.0003969)).toBe(true);
+    expect(candidates.every((candidate) => candidate.d === 0.00002646)).toBe(true);
+  });
+
+  it("builds six staged integral candidates around a safe integral base", () => {
+    const candidates = generateStagedIntegralCandidates(
+      {
+        p: 1.2,
+        i: 0.18,
+        d: 0.04
+      },
+      {
+        p: 0.08,
+        i: 0.015,
+        d: 0.01
+      }
+    );
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.every((candidate) => candidate.p === 1.2)).toBe(true);
+    expect(candidates.every((candidate) => candidate.d === 0.04)).toBe(true);
+    expect(candidates.map((candidate) => candidate.i)).toEqual([
+      0.144,
+      0.153,
+      0.162,
+      0.198,
+      0.207,
+      0.216
+    ]);
+  });
+
+  it("builds non-zero staged integral candidates when the current integral is zero", () => {
+    const candidates = generateStagedIntegralCandidates({
+      p: 0.2,
+      i: 0,
+      d: 0.002
+    });
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.every((candidate) => candidate.i > 0)).toBe(true);
+    expect(candidates.map((candidate) => candidate.i)).toEqual([
+      0.004,
+      0.00425,
+      0.0045,
+      0.0055,
+      0.00575,
+      0.006
+    ]);
+  });
+
+  it("builds six staged derivative candidates around a safe derivative base", () => {
+    const candidates = generateStagedDerivativeCandidates(
+      {
+        p: 1.2,
+        i: 0.18,
+        d: 0.04
+      },
+      {
+        p: 0.08,
+        i: 0.015,
+        d: 0.01
+      }
+    );
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.every((candidate) => candidate.p === 1.2)).toBe(true);
+    expect(candidates.every((candidate) => candidate.i === 0.18)).toBe(true);
+    expect(candidates.map((candidate) => candidate.d)).toEqual([
+      0.032,
+      0.034,
+      0.036,
+      0.044,
+      0.046,
+      0.048
+    ]);
+  });
+
+  it("builds non-zero staged derivative candidates when the current derivative is zero", () => {
+    const candidates = generateStagedDerivativeCandidates({
+      p: 0.2,
+      i: 0.004,
+      d: 0
+    });
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.every((candidate) => candidate.d > 0)).toBe(true);
+    expect(candidates.map((candidate) => candidate.d)).toEqual([
+      0.0016,
+      0.0017,
+      0.0018,
+      0.0022,
+      0.0023,
+      0.0024
+    ]);
   });
 
   it("builds three optimization targets around the configured center", () => {
@@ -173,7 +288,15 @@ describe("pid optimizer", () => {
         swarmSize: 4,
         maxRounds: 4,
         scoreProfile: "balanced",
-        strategy: "staged"
+        strategy: "staged",
+        advancedOptionsVisible: false,
+        customScoreWeights: {
+          itae: 35,
+          overshoot: 30,
+          settlingTime: 15,
+          steadyError: 10,
+          controlRipple: 10
+        }
       })
     ).toEqual([18, 24, 30]);
   });
@@ -236,6 +359,42 @@ describe("pid optimizer", () => {
     );
   });
 
+  it("normalizes custom score weights and falls back when they are zero", () => {
+    expect(
+      getOptimizationScoreWeights("custom", {
+        itae: 35,
+        overshoot: 30,
+        settlingTime: 15,
+        steadyError: 10,
+        controlRipple: 10
+      })
+    ).toEqual(getOptimizationScoreWeights("conservative"));
+    expect(
+      getOptimizationScoreWeights("custom", {
+        itae: 70,
+        overshoot: 30,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 0
+      })
+    ).toEqual({
+      itae: 0.7,
+      overshoot: 0.3,
+      settlingTime: 0,
+      steadyError: 0,
+      controlRipple: 0
+    });
+    expect(
+      getOptimizationScoreWeights("custom", {
+        itae: 0,
+        overshoot: 0,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 0
+      })
+    ).toEqual(getOptimizationScoreWeights("conservative"));
+  });
+
   it("lists staged tuning as the default-friendly optimization strategy", () => {
     expect(listOptimizationStrategies().map((option) => option.value)).toEqual([
       "staged",
@@ -266,6 +425,59 @@ describe("pid optimizer", () => {
     expect(
       calculateOptimizationScore(candidate, baseline, "actuator-friendly")
     ).toBeGreaterThan(calculateOptimizationScore(candidate, baseline, "balanced"));
+    expect(
+      calculateOptimizationScore(candidate, baseline, "custom", {
+        itae: 35,
+        overshoot: 30,
+        settlingTime: 15,
+        steadyError: 10,
+        controlRipple: 10
+      })
+    ).toBe(calculateOptimizationScore(candidate, baseline, "conservative"));
+  });
+
+  it("uses custom score weights when combining performance metrics", () => {
+    const baseline = {
+      itae: 1,
+      overshoot: 0.1,
+      settlingTimeMs: 1_000,
+      steadyError: 0.1,
+      controlRipple: 0.5,
+      score: 1
+    };
+    const candidate = {
+      itae: 1.2,
+      overshoot: 0.1,
+      settlingTimeMs: 1_000,
+      steadyError: 0.1,
+      controlRipple: 0.1,
+      score: 1
+    };
+
+    const rippleFocused = combinePerformanceMetrics([candidate], {
+      baselineMetricsList: [baseline],
+      scoreProfile: "custom",
+      customScoreWeights: {
+        itae: 0,
+        overshoot: 0,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 100
+      }
+    });
+    const itaeFocused = combinePerformanceMetrics([candidate], {
+      baselineMetricsList: [baseline],
+      scoreProfile: "custom",
+      customScoreWeights: {
+        itae: 100,
+        overshoot: 0,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 0
+      }
+    });
+
+    expect(rippleFocused.score).toBeLessThan(itaeFocused.score);
   });
 
   it("accepts any score improvement without unsafe overshoot", () => {
@@ -339,7 +551,15 @@ describe("pid optimizer", () => {
       swarmSize: 4,
       maxRounds: 6,
       scoreProfile: "balanced",
-      strategy: "staged"
+      strategy: "staged",
+      advancedOptionsVisible: false,
+      customScoreWeights: {
+        itae: 35,
+        overshoot: 30,
+        settlingTime: 15,
+        steadyError: 10,
+        controlRipple: 10
+      }
     };
 
     expect(validateOptimizationTarget(18, config)).toBe(

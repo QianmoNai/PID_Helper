@@ -1,5 +1,6 @@
-import type { ControlMode, PidValues } from "@shared/types";
+import type { ApplicationMode, ControlMode, PidValues } from "@shared/types";
 import {
+  FLOAT_PROTOCOL_APPLICATION_MODE,
   FLOAT_PROTOCOL_COMMAND,
   FLOAT_PROTOCOL_MODE,
   type FloatProtocolCommandName
@@ -22,7 +23,8 @@ const commandIdLookup: Record<number, FloatProtocolCommandName> = {
   [FLOAT_PROTOCOL_COMMAND.PID]: "PID",
   [FLOAT_PROTOCOL_COMMAND.MODE]: "MODE",
   [FLOAT_PROTOCOL_COMMAND.OUT]: "OUT",
-  [FLOAT_PROTOCOL_COMMAND.SP]: "SP"
+  [FLOAT_PROTOCOL_COMMAND.SP]: "SP",
+  [FLOAT_PROTOCOL_COMMAND.APPMODE]: "APPMODE"
 };
 
 const clampSequence = (sequence: number): number => sequence & 0xff;
@@ -126,7 +128,15 @@ export const describeControlCommandFrame = (frame: Buffer): string => {
     return `CMD OUT ${sequenceText} ${parsed.args[0].toFixed(6)}`;
   }
 
-  return `CMD SP ${sequenceText} ${parsed.args[0].toFixed(6)}`;
+  if (parsed.command === "SP") {
+    return `CMD SP ${sequenceText} ${parsed.args[0].toFixed(6)}`;
+  }
+
+  return `CMD APPMODE ${sequenceText} ${
+    Math.round(parsed.args[0]) === FLOAT_PROTOCOL_APPLICATION_MODE["position-loop"]
+      ? "POSITION_LOOP"
+      : "SPEED_LOOP"
+  }`;
 };
 
 export const buildPidControlCommandFrame = (
@@ -153,3 +163,13 @@ export const buildSetpointControlCommandFrame = (
   value: number,
   sequence: number
 ): Buffer => buildControlCommandFrame("SP", [value, 0, 0], sequence);
+
+export const buildApplicationModeControlCommandFrame = (
+  mode: ApplicationMode,
+  sequence: number
+): Buffer =>
+  buildControlCommandFrame(
+    "APPMODE",
+    [FLOAT_PROTOCOL_APPLICATION_MODE[mode], 0, 0],
+    sequence
+  );

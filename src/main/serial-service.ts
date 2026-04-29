@@ -3,6 +3,7 @@ import { SerialPort } from "serialport";
 import type {
   CommandWriteResult,
   ConnectionSnapshot,
+  ApplicationMode,
   ControlMode,
   ControlSnapshot,
   ParsedSample,
@@ -15,6 +16,7 @@ import type {
   StoredSettings
 } from "@shared/types";
 import {
+  formatApplicationModeCommand,
   formatModeCommand,
   formatOpenLoopOutputCommand,
   formatSetpointCommand
@@ -31,6 +33,7 @@ import {
 import {
   buildAckFrame,
   buildTelemetryFrame,
+  FLOAT_PROTOCOL_APPLICATION_MODE,
   type FloatProtocolCommandName,
   FLOAT_PROTOCOL_MODE
 } from "@shared/float-protocol";
@@ -135,6 +138,18 @@ const formatTxCommandTraceText = (command: ParsedControlCommand): string => {
     ].join("\n");
   }
 
+  if (command.command === "APPMODE") {
+    return [
+      `command: ${command.command}`,
+      `seq: ${command.sequence}`,
+      `applicationMode: ${
+        Math.round(command.args[0]) === FLOAT_PROTOCOL_APPLICATION_MODE["position-loop"]
+          ? "position-loop"
+          : "speed-loop"
+      }`
+    ].join("\n");
+  }
+
   return [
     `command: ${command.command}`,
     `seq: ${command.sequence}`,
@@ -158,6 +173,7 @@ class MockPortSession implements PortSession {
   private open = true;
   private cursor = 0;
   private mode: ControlMode = "closed";
+  private applicationMode: ApplicationMode = "speed-loop";
   private openLoopOutput = 0;
   private openLoopActual = 0;
   private closedLoopSetpoint = 18;
@@ -322,11 +338,7 @@ class MockPortSession implements PortSession {
     ]);
   }
 
-  private applyMockCommand(command: {
-    command: "PID" | "MODE" | "OUT" | "SP";
-    sequence: number;
-    args: [number, number, number];
-  }): {
+  private applyMockCommand(command: ParsedControlCommand): {
     command: FloatProtocolCommandName;
     value: number;
     sequence: number;
@@ -401,6 +413,22 @@ class MockPortSession implements PortSession {
       return {
         command: "SP",
         value: this.closedLoopSetpoint,
+        sequence: command.sequence
+      };
+    }
+
+    if (command.command === "APPMODE") {
+      const modeValue = Math.round(command.args[0]);
+      if (modeValue === FLOAT_PROTOCOL_APPLICATION_MODE["speed-loop"]) {
+        this.applicationMode = "speed-loop";
+      } else if (modeValue === FLOAT_PROTOCOL_APPLICATION_MODE["position-loop"]) {
+        this.applicationMode = "position-loop";
+      } else {
+        throw new Error("Mock 设备收到非法应用背景值");
+      }
+      return {
+        command: "APPMODE",
+        value: FLOAT_PROTOCOL_APPLICATION_MODE[this.applicationMode],
         sequence: command.sequence
       };
     }
@@ -678,6 +706,20 @@ export class SerialService extends EventEmitter {
         });
       }
     });
+  }
+
+  async setApplicationMode(mode: ApplicationMode): Promise<CommandWriteResult> {
+    return this.sendCommand(
+      formatApplicationModeCommand(mode, this.allocateCommandSequence()),
+      {
+        traceLabel: "TX 应用背景",
+        expectedAck: "APPMODE",
+        successMessage:
+          mode === "speed-loop"
+            ? "设备已切换到速度环 PID 调节模式"
+            : "设备已切换到位置环 PID 调节模式"
+      }
+    );
   }
 
   private async createRealSession(config: PortConfig): Promise<PortSession> {

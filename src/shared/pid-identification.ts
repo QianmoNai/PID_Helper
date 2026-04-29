@@ -1,4 +1,5 @@
 import type { IdentificationResult, ParsedSample, PidValues } from "@shared/types";
+import { clampFloatValue, normalizeFloatValue } from "@shared/float-utils";
 
 interface IdentificationInput {
   samples: ParsedSample[];
@@ -58,6 +59,46 @@ const CONSERVATIVE_LAMBDA_MIN_MS = 150;
 const CONSERVATIVE_INTEGRAL_TIME_FACTOR = 4.8;
 const CONSERVATIVE_INTEGRAL_TIME_MIN_SECONDS = 3;
 const CONSERVATIVE_DERIVATIVE_TIME_FACTOR = 0.75;
+const PURE_P_TARGET_STEADY_ERROR_PERCENT = 18;
+const PURE_P_MIN_STEADY_ERROR_PERCENT = 15;
+const PURE_P_MAX_STEADY_ERROR_PERCENT = 20;
+
+export interface SpeedLoopStageResponseMetrics {
+  steadyActual: number;
+  steadyError: number;
+  steadyErrorPercent: number;
+  overshootPercent: number;
+  actualRipple: number;
+  actualRipplePercent: number;
+  inputRipple: number;
+  settlingTimeMs: number;
+}
+
+export interface PureProportionalResponseMetrics {
+  steadyActual: number;
+  steadyError: number;
+  steadyErrorPercent: number;
+  overshootPercent: number;
+  actualRipple: number;
+  actualRipplePercent: number;
+  inputRipple: number;
+  score: number;
+}
+
+interface PureProportionalResponseInput {
+  samples: ParsedSample[];
+  targetSetpoint: number;
+  observationStartedAt?: number;
+  tailDurationMs?: number;
+}
+
+interface SpeedLoopStageResponseInput {
+  samples: ParsedSample[];
+  targetSetpoint: number;
+  observationStartedAt?: number;
+  tailDurationMs?: number;
+  stableHoldMs?: number;
+}
 
 const median = (values: number[]): number => {
   const sorted = [...values].sort((left, right) => left - right);
@@ -86,6 +127,315 @@ const trimmedAverage = (values: number[]): number => {
   return average(trimmed.length > 0 ? trimmed : sorted);
 };
 
+const valueRange = (values: number[]): number =>
+  values.length === 0 ? 0 : Math.max(...values) - Math.min(...values);
+
+export const buildPureProportionalSearchCandidates = (
+  seedP = 0.2,
+  minimumP = 0.02,
+  maximumP = 500
+): number[] => {
+  const fixedCandidates = [
+    0.02,
+    0.04,
+    0.06,
+    0.08,
+    0.12,
+    0.18,
+    0.27,
+    0.4,
+    0.6,
+    0.9,
+    1.3,
+    1.9,
+    2.8,
+    4.2,
+    6.3,
+    9.5,
+    14,
+    21,
+    32,
+    48,
+    72,
+    108,
+    160,
+    240,
+    360
+  ];
+  const seedCandidates =
+    seedP > 0
+      ? [0.2, 0.35, 0.5, 0.7, 0.9, 1.1, 1.4, 1.8, 2.4, 3.2].map(
+          (ratio) => seedP * ratio
+        )
+      : [];
+  const roundedMinimum = Math.max(0.001, minimumP);
+
+  return Array.from(
+    new Set(
+      [...fixedCandidates, ...seedCandidates]
+        .filter(
+          (value) =>
+            Number.isFinite(value) && value >= roundedMinimum && value <= maximumP
+        )
+        .map((value) => normalizeFloatValue(value))
+    )
+  ).sort((left, right) => left - right);
+};
+
+const uniqueSortedNumbers = (
+  values: number[],
+  minimumValue = 0,
+  maximumValue = 500
+): number[] =>
+  Array.from(
+    new Set(
+      values
+        .filter((value) => Number.isFinite(value))
+        .map((value) => clampFloatValue(value, minimumValue, maximumValue))
+    )
+  ).sort((left, right) => left - right);
+
+export const buildSpeedLoopIntegralSearchCandidates = (
+  proportionalGain: number,
+  maximumI = 500
+): number[] =>
+  uniqueSortedNumbers(
+    [0, 0.003, 0.005, 0.0075, 0.01, 0.013, 0.017, 0.022, 0.028, 0.035].map(
+      (ratio) => proportionalGain * ratio
+    ),
+    0,
+    maximumI
+  );
+
+export const buildSpeedLoopDerivativeSearchCandidates = (
+  proportionalGain: number,
+  maximumD = 500
+): number[] =>
+  uniqueSortedNumbers(
+    [0, 0.0002, 0.00035, 0.0005, 0.00075, 0.001, 0.00135, 0.0018, 0.0024].map(
+      (ratio) => proportionalGain * ratio
+    ),
+    0,
+    maximumD
+  );
+
+export const evaluatePureProportionalResponse = ({
+  samples,
+  targetSetpoint,
+  observationStartedAt = 0,
+  tailDurationMs = 900
+}: PureProportionalResponseInput): PureProportionalResponseMetrics => {
+  const relevant = samples
+    .filter((sample) => sample.receivedAt >= observationStartedAt)
+    .sort((left, right) => left.receivedAt - right.receivedAt);
+
+  if (relevant.length < 6) {
+    throw new Error("纯 P 辨识采样点不足，请延长采样时间");
+  }
+
+  const lastSample = relevant.at(-1) as ParsedSample;
+  const tailSamples = relevant.filter(
+    (sample) => lastSample.receivedAt - sample.receivedAt <= tailDurationMs
+  );
+
+  if (tailSamples.length < 4) {
+    throw new Error("纯 P 辨识末段采样不足，请延长采样时间");
+  }
+
+  const targetMagnitude = Math.max(Math.abs(targetSetpoint), 0.001);
+  const actualValues = tailSamples.map((sample) => sample.actual);
+  const inputValues = tailSamples.map((sample) => sample.input);
+  const steadyActual = trimmedAverage(actualValues);
+  const steadyError = Math.abs(targetSetpoint - steadyActual);
+  const steadyErrorPercent = (steadyError / targetMagnitude) * 100;
+  const direction = targetSetpoint >= 0 ? 1 : -1;
+  const peakActual =
+    direction > 0 ? Math.max(...relevant.map((sample) => sample.actual)) : Math.min(...relevant.map((sample) => sample.actual));
+  const overshoot =
+    direction > 0
+      ? Math.max(0, peakActual - targetSetpoint)
+      : Math.max(0, targetSetpoint - peakActual);
+  const overshootPercent = (overshoot / targetMagnitude) * 100;
+  const actualRipple = valueRange(actualValues);
+  const actualRipplePercent = (actualRipple / targetMagnitude) * 100;
+  const inputRipple = valueRange(inputValues);
+  const steadyErrorTargetDistance = Math.abs(
+    steadyErrorPercent - PURE_P_TARGET_STEADY_ERROR_PERCENT
+  );
+  const bandPenalty =
+    steadyErrorPercent < PURE_P_MIN_STEADY_ERROR_PERCENT
+      ? (PURE_P_MIN_STEADY_ERROR_PERCENT - steadyErrorPercent) * 2.5
+      : steadyErrorPercent > PURE_P_MAX_STEADY_ERROR_PERCENT
+        ? (steadyErrorPercent - PURE_P_MAX_STEADY_ERROR_PERCENT) * 1.5
+        : 0;
+  const tooAggressivePenalty =
+    steadyErrorPercent < 10 ? (10 - steadyErrorPercent) * 3 : 0;
+  const score =
+    steadyErrorTargetDistance +
+    bandPenalty +
+    tooAggressivePenalty +
+    overshootPercent * 1.8 +
+    actualRipplePercent * 0.35 +
+    inputRipple * 8;
+
+  return {
+    steadyActual: normalizeFloatValue(steadyActual),
+    steadyError: normalizeFloatValue(steadyError),
+    steadyErrorPercent: normalizeFloatValue(steadyErrorPercent),
+    overshootPercent: normalizeFloatValue(overshootPercent),
+    actualRipple: normalizeFloatValue(actualRipple),
+    actualRipplePercent: normalizeFloatValue(actualRipplePercent),
+    inputRipple: normalizeFloatValue(inputRipple),
+    score: Number(score.toFixed(4))
+  };
+};
+
+export const evaluateSpeedLoopStageResponse = ({
+  samples,
+  targetSetpoint,
+  observationStartedAt = 0,
+  tailDurationMs = 900,
+  stableHoldMs = 480
+}: SpeedLoopStageResponseInput): SpeedLoopStageResponseMetrics => {
+  const relevant = samples
+    .filter((sample) => sample.receivedAt >= observationStartedAt)
+    .sort((left, right) => left.receivedAt - right.receivedAt);
+
+  if (relevant.length < 6) {
+    throw new Error("速度环阶段辨识采样点不足，请延长采样时间");
+  }
+
+  const lastSample = relevant.at(-1) as ParsedSample;
+  const tailSamples = relevant.filter(
+    (sample) => lastSample.receivedAt - sample.receivedAt <= tailDurationMs
+  );
+
+  if (tailSamples.length < 4) {
+    throw new Error("速度环阶段辨识末段采样不足，请延长采样时间");
+  }
+
+  const targetMagnitude = Math.max(Math.abs(targetSetpoint), 0.001);
+  const actualValues = tailSamples.map((sample) => sample.actual);
+  const inputValues = tailSamples.map((sample) => sample.input);
+  const steadyActual = trimmedAverage(actualValues);
+  const steadyError = Math.abs(targetSetpoint - steadyActual);
+  const steadyErrorPercent = (steadyError / targetMagnitude) * 100;
+  const direction = targetSetpoint >= 0 ? 1 : -1;
+  const peakActual =
+    direction > 0
+      ? Math.max(...relevant.map((sample) => sample.actual))
+      : Math.min(...relevant.map((sample) => sample.actual));
+  const overshoot =
+    direction > 0
+      ? Math.max(0, peakActual - targetSetpoint)
+      : Math.max(0, targetSetpoint - peakActual);
+  const overshootPercent = (overshoot / targetMagnitude) * 100;
+  const settleBand = Math.max(targetMagnitude * 0.05, 0.25);
+  let settlingTimeMs = lastSample.receivedAt - observationStartedAt;
+
+  for (let index = 0; index < relevant.length; index += 1) {
+    const sample = relevant[index] as ParsedSample;
+    const windowSamples = relevant.filter(
+      (candidate) =>
+        candidate.receivedAt >= sample.receivedAt &&
+        candidate.receivedAt <= sample.receivedAt + stableHoldMs
+    );
+
+    if (
+      windowSamples.length >= 3 &&
+      windowSamples.every(
+        (candidate) => Math.abs(targetSetpoint - candidate.actual) <= settleBand
+      )
+    ) {
+      settlingTimeMs = sample.receivedAt - observationStartedAt;
+      break;
+    }
+  }
+
+  const actualRipple = valueRange(actualValues);
+  const actualRipplePercent = (actualRipple / targetMagnitude) * 100;
+  const inputRipple = valueRange(inputValues);
+
+  return {
+    steadyActual: normalizeFloatValue(steadyActual),
+    steadyError: normalizeFloatValue(steadyError),
+    steadyErrorPercent: normalizeFloatValue(steadyErrorPercent),
+    overshootPercent: normalizeFloatValue(overshootPercent),
+    actualRipple: normalizeFloatValue(actualRipple),
+    actualRipplePercent: normalizeFloatValue(actualRipplePercent),
+    inputRipple: normalizeFloatValue(inputRipple),
+    settlingTimeMs: Number(settlingTimeMs.toFixed(0))
+  };
+};
+
+export const scoreSpeedLoopIntegralCandidate = (
+  metrics: SpeedLoopStageResponseMetrics,
+  referenceMetrics?: SpeedLoopStageResponseMetrics
+): number => {
+  const settlingSeconds = metrics.settlingTimeMs / 1000;
+  let score =
+    metrics.steadyErrorPercent * 2.4 +
+    metrics.overshootPercent * 1.8 +
+    metrics.actualRipplePercent * 0.45 +
+    metrics.inputRipple * 10 +
+    settlingSeconds * 0.4;
+
+  if (referenceMetrics) {
+    score -= Math.min(
+      10,
+      Math.max(referenceMetrics.steadyErrorPercent - metrics.steadyErrorPercent, 0) * 0.9
+    );
+    score +=
+      Math.max(metrics.steadyErrorPercent - referenceMetrics.steadyErrorPercent, 0) *
+      1.5;
+    score +=
+      Math.max(metrics.overshootPercent - (referenceMetrics.overshootPercent + 3), 0) *
+      2.3;
+    score +=
+      Math.max(metrics.actualRipplePercent - (referenceMetrics.actualRipplePercent + 1.5), 0) *
+      0.9;
+    score +=
+      Math.max(metrics.inputRipple - (referenceMetrics.inputRipple * 1.35 + 0.03), 0) *
+      28;
+  }
+
+  return Number(score.toFixed(4));
+};
+
+export const scoreSpeedLoopDerivativeCandidate = (
+  metrics: SpeedLoopStageResponseMetrics,
+  referenceMetrics?: SpeedLoopStageResponseMetrics
+): number => {
+  const settlingSeconds = metrics.settlingTimeMs / 1000;
+  let score =
+    metrics.overshootPercent * 2.4 +
+    metrics.actualRipplePercent * 0.8 +
+    metrics.inputRipple * 10 +
+    metrics.steadyErrorPercent * 1.2 +
+    settlingSeconds * 0.45;
+
+  if (referenceMetrics) {
+    score -= Math.min(
+      10,
+      Math.max(referenceMetrics.overshootPercent - metrics.overshootPercent, 0) * 1.1
+    );
+    score +=
+      Math.max(metrics.overshootPercent - referenceMetrics.overshootPercent, 0) * 1.8;
+    score +=
+      Math.max(metrics.steadyErrorPercent - (referenceMetrics.steadyErrorPercent + 1.5), 0) *
+      1.6;
+    score +=
+      Math.max(metrics.settlingTimeMs - (referenceMetrics.settlingTimeMs + 250), 0) /
+      250 *
+      0.9;
+    score +=
+      Math.max(metrics.inputRipple - (referenceMetrics.inputRipple * 1.25 + 0.02), 0) *
+      30;
+  }
+
+  return Number(score.toFixed(4));
+};
+
 const byTime = (
   left: ParsedSample,
   right: ParsedSample,
@@ -99,9 +449,9 @@ const toPidValues = (kp: number, tiSeconds: number, tdSeconds: number): PidValue
   const d = clamp(kp * Math.max(tdSeconds, 0), 0, 500);
 
   return {
-    p: Number(p.toFixed(3)),
-    i: Number(i.toFixed(3)),
-    d: Number(d.toFixed(3))
+    p: normalizeFloatValue(p),
+    i: normalizeFloatValue(i),
+    d: normalizeFloatValue(d)
   };
 };
 
@@ -407,10 +757,11 @@ export const estimatePidFromStepResponse = ({
 
   return {
     recommendedPid: toPidValues(kp, tiSeconds, tdSeconds),
-    stepOutput: Number(stepOutput.toFixed(3)),
-    initialValue: Number(initialValue.toFixed(3)),
-    finalValue: Number(finalValue.toFixed(3)),
-    processGain: Number(processGain.toFixed(3)),
+    method: "open-loop-step",
+    stepOutput: normalizeFloatValue(stepOutput),
+    initialValue: normalizeFloatValue(initialValue),
+    finalValue: normalizeFloatValue(finalValue),
+    processGain: normalizeFloatValue(processGain),
     deadTimeMs: Number(deadTimeMs.toFixed(0)),
     timeConstantMs: Number(timeConstantMs.toFixed(0))
   };

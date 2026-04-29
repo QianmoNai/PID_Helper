@@ -8,6 +8,7 @@ import type {
   LogFileSnapshot,
   LogLevel,
   LogStatus,
+  OptimizationPreferences,
   ParsedSample,
   ParserStats,
   PidValues,
@@ -34,6 +35,12 @@ const api = {
   getSettings: (): Promise<StoredSettings> => ipcRenderer.invoke("settings:get"),
   setApplicationMode: (mode: ApplicationMode): Promise<StoredSettings> =>
     ipcRenderer.invoke("settings:setApplicationMode", mode),
+  saveOptimizationPreferences: (
+    preferences: OptimizationPreferences
+  ): Promise<StoredSettings> =>
+    ipcRenderer.invoke("settings:setOptimizationPreferences", preferences),
+  setDeviceApplicationMode: (mode: ApplicationMode): Promise<CommandWriteResult> =>
+    ipcRenderer.invoke("serial:setApplicationMode", mode),
   openConnection: (config: PortConfig): Promise<ConnectionSnapshot> =>
     ipcRenderer.invoke("serial:open", config),
   closeConnection: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:close"),

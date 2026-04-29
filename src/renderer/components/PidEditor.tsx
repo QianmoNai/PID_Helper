@@ -5,6 +5,7 @@ import type {
   PidSessionState,
   PidValues
 } from "@shared/types";
+import { formatFloatValue, normalizeFloatValue } from "@shared/float-utils";
 
 interface PidEditorProps {
   applicationMode: ApplicationMode;
@@ -29,8 +30,8 @@ const fieldLabels: Record<keyof PidValues, string> = {
 const sliderBoundsFor = (value: number): { min: number; max: number } => {
   const span = Math.max(2, Math.abs(value) * 1.5 + 0.5);
   return {
-    min: Number((value - span).toFixed(2)),
-    max: Number((value + span).toFixed(2))
+    min: normalizeFloatValue(value - span),
+    max: normalizeFloatValue(value + span)
   };
 };
 
@@ -48,6 +49,7 @@ export const PidEditor = ({
 }: PidEditorProps) => {
   const [draftSetpoint, setDraftSetpoint] = useState(latestSetpoint ?? 0);
   const [setpointSending, setSetpointSending] = useState(false);
+  const pidInputStep = "0.000001";
   const setpointLabel = applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标值 SP";
   const setpointControlLabel =
     applicationMode === "speed-loop" ? "速度目标控制" : "位置目标控制";
@@ -109,13 +111,13 @@ export const PidEditor = ({
             <div key={field} className="pid-row">
               <div className="pid-labels">
                 <strong>{fieldLabels[field]}</strong>
-                <span>已生效 {appliedValue.toFixed(3)}</span>
+                <span>已生效 {formatFloatValue(appliedValue)}</span>
               </div>
 
               <input
                 className="number-input"
                 type="number"
-                step="0.01"
+                step={pidInputStep}
                 value={draftValue}
                 onChange={(event) => onSetDraft(field, Number(event.target.value))}
               />
@@ -123,7 +125,7 @@ export const PidEditor = ({
               <input
                 className="range-input"
                 type="range"
-                step="0.01"
+                step={pidInputStep}
                 min={bounds.min}
                 max={bounds.max}
                 value={draftValue}
@@ -131,9 +133,9 @@ export const PidEditor = ({
               />
 
               <div className="pid-readout">
-                <span>草稿 {draftValue.toFixed(3)}</span>
+                <span>草稿 {formatFloatValue(draftValue)}</span>
                 <small>
-                  范围 {bounds.min.toFixed(2)} ~ {bounds.max.toFixed(2)}
+                  范围 {formatFloatValue(bounds.min)} ~ {formatFloatValue(bounds.max)}
                 </small>
               </div>
             </div>
@@ -170,7 +172,7 @@ export const PidEditor = ({
         </span>
         <span>
           {latestReportedPid
-            ? `最近反馈 Kp=${latestReportedPid.p.toFixed(3)} Ki=${latestReportedPid.i.toFixed(3)} Kd=${latestReportedPid.d.toFixed(3)}`
+            ? `最近反馈 Kp=${formatFloatValue(latestReportedPid.p)} Ki=${formatFloatValue(latestReportedPid.i)} Kd=${formatFloatValue(latestReportedPid.d)}`
             : "尚未从反馈帧中读到 PID 值。"}
         </span>
       </div>

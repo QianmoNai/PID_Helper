@@ -4,6 +4,7 @@ import { ConnectionPanel } from "@renderer/components/ConnectionPanel";
 import { DataStreamWindow } from "@renderer/components/DataStreamWindow";
 import { IdentificationPrepPanel } from "@renderer/components/IdentificationPrepPanel";
 import { LogWindow } from "@renderer/components/LogWindow";
+import { OpenLoopControlPanel } from "@renderer/components/OpenLoopControlPanel";
 import { PidEditor } from "@renderer/components/PidEditor";
 import { RealtimeChart } from "@renderer/components/RealtimeChart";
 import { StatusBanner } from "@renderer/components/StatusBanner";
@@ -117,6 +118,19 @@ export const App = () => {
           onOpenChartWindow={openChartWindow}
         />
 
+        <OpenLoopControlPanel
+          applicationMode={applicationMode}
+          connected={connection.writable}
+          control={control}
+          draftOutput={openLoopDraft}
+          identification={identification}
+          onSetDraftOutput={setOpenLoopDraft}
+          onEnterOpenLoop={enterOpenLoop}
+          onApplyOutput={applyOpenLoopOutput}
+          onStopOutput={stopOpenLoopOutput}
+          onRestoreClosedLoop={restoreClosedLoop}
+        />
+
         <PidEditor
           applicationMode={applicationMode}
           session={pidSession}
@@ -133,18 +147,12 @@ export const App = () => {
         <IdentificationPrepPanel
           applicationMode={applicationMode}
           connected={connection.writable}
-          control={control}
-          draftOutput={openLoopDraft}
+          controlMode={control.mode}
           autoIdentificationCaptureMs={autoIdentificationCaptureMs}
           identification={identification}
           optimization={optimization}
-          onSetDraftOutput={setOpenLoopDraft}
           onSetAutoIdentificationCaptureMs={setAutoIdentificationCaptureMs}
           onSetOptimizationField={setOptimizationField}
-          onEnterOpenLoop={enterOpenLoop}
-          onApplyOutput={applyOpenLoopOutput}
-          onStopOutput={stopOpenLoopOutput}
-          onRestoreClosedLoop={restoreClosedLoop}
           onRunAutoIdentification={runAutoIdentification}
           onRunClosedLoopStepTest={runClosedLoopStepTest}
           onRunClosedLoopOptimization={runClosedLoopOptimization}

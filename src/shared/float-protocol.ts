@@ -1,4 +1,11 @@
-import type { ControlMode, ParsedSample, PidValues, AckFrameData } from "@shared/types";
+import type {
+  ApplicationMode,
+  ControlMode,
+  ParsedSample,
+  PidValues,
+  AckFrameData
+} from "@shared/types";
+import { formatFloatValue, normalizeFloatValue } from "@shared/float-utils";
 
 export const FLOAT_BYTE_LENGTH = 4;
 export const FLOAT_FRAME_TAIL_BITS = 0x7f800000;
@@ -17,11 +24,17 @@ export const FLOAT_PROTOCOL_MODE = {
   open: 1
 } as const;
 
+export const FLOAT_PROTOCOL_APPLICATION_MODE = {
+  "speed-loop": 0,
+  "position-loop": 1
+} as const;
+
 export const FLOAT_PROTOCOL_COMMAND = {
   PID: 1,
   MODE: 2,
   OUT: 3,
-  SP: 4
+  SP: 4,
+  APPMODE: 5
 } as const;
 
 export type FloatProtocolCommandName = keyof typeof FLOAT_PROTOCOL_COMMAND;
@@ -40,10 +53,11 @@ const commandIdLookup: Record<number, FloatProtocolCommandName> = {
   [FLOAT_PROTOCOL_COMMAND.PID]: "PID",
   [FLOAT_PROTOCOL_COMMAND.MODE]: "MODE",
   [FLOAT_PROTOCOL_COMMAND.OUT]: "OUT",
-  [FLOAT_PROTOCOL_COMMAND.SP]: "SP"
+  [FLOAT_PROTOCOL_COMMAND.SP]: "SP",
+  [FLOAT_PROTOCOL_COMMAND.APPMODE]: "APPMODE"
 };
 
-const roundFloat = (value: number, digits = 3): number => Number(value.toFixed(digits));
+const roundFloat = (value: number): number => normalizeFloatValue(value);
 
 const readFloatValues = (buffer: Buffer): number[] => {
   const values: number[] = [];
@@ -178,7 +192,7 @@ export const parseAckFrame = (frame: Buffer): AckFrameData | null => {
     kind: "ack",
     command,
     ok: statusCode === FLOAT_PROTOCOL_STATUS.ok,
-    value: roundFloat(values[2], 6),
+    value: roundFloat(values[2]),
     sequence
   };
 };
@@ -256,7 +270,7 @@ export const describeCommandFrame = (frame: Buffer): string => {
   }
 
   if (parsed.command === "PID") {
-    return `CMD PID ${parsed.args[0].toFixed(3)} / ${parsed.args[1].toFixed(3)} / ${parsed.args[2].toFixed(3)}`;
+    return `CMD PID ${formatFloatValue(parsed.args[0])} / ${formatFloatValue(parsed.args[1])} / ${formatFloatValue(parsed.args[2])}`;
   }
 
   if (parsed.command === "MODE") {
@@ -264,10 +278,18 @@ export const describeCommandFrame = (frame: Buffer): string => {
   }
 
   if (parsed.command === "OUT") {
-    return `CMD OUT ${parsed.args[0].toFixed(3)}`;
+    return `CMD OUT ${formatFloatValue(parsed.args[0])}`;
   }
 
-  return `CMD SP ${parsed.args[0].toFixed(3)}`;
+  if (parsed.command === "SP") {
+    return `CMD SP ${formatFloatValue(parsed.args[0])}`;
+  }
+
+  return `CMD APPMODE ${
+    Math.round(parsed.args[0]) === FLOAT_PROTOCOL_APPLICATION_MODE["position-loop"]
+      ? "POSITION_LOOP"
+      : "SPEED_LOOP"
+  }`;
 };
 
 export const buildPidCommandFrame = (pid: PidValues): Buffer =>
@@ -281,3 +303,6 @@ export const buildOpenLoopOutputCommandFrame = (value: number): Buffer =>
 
 export const buildSetpointCommandFrame = (value: number): Buffer =>
   buildCommandFrame("SP", [value, 0, 0]);
+
+export const buildApplicationModeCommandFrame = (mode: ApplicationMode): Buffer =>
+  buildCommandFrame("APPMODE", [FLOAT_PROTOCOL_APPLICATION_MODE[mode], 0, 0]);

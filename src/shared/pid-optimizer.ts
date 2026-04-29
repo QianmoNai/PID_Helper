@@ -33,6 +33,7 @@ interface ClosedLoopTrackingInput {
 interface CombineMetricsOptions {
   baselineMetricsList?: PerformanceMetrics[];
   scoreProfile?: OptimizationScoreProfile;
+  customScoreWeights?: OptimizationScoreWeights;
 }
 
 export interface OptimizationAcceptanceResult {
@@ -87,6 +88,60 @@ const average = (values: number[]): number =>
 const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
 
+const conservativeScoreWeights: OptimizationScoreWeights = {
+  itae: 0.35,
+  overshoot: 0.3,
+  settlingTime: 0.15,
+  steadyError: 0.1,
+  controlRipple: 0.1
+};
+
+export const DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS: OptimizationScoreWeights = {
+  itae: 35,
+  overshoot: 30,
+  settlingTime: 15,
+  steadyError: 10,
+  controlRipple: 10
+};
+
+export const normalizeOptimizationScoreWeights = (
+  weights: OptimizationScoreWeights
+): OptimizationScoreWeights => {
+  const sanitized = {
+    itae: Number.isFinite(weights.itae) ? Math.max(0, weights.itae) : 0,
+    overshoot: Number.isFinite(weights.overshoot)
+      ? Math.max(0, weights.overshoot)
+      : 0,
+    settlingTime: Number.isFinite(weights.settlingTime)
+      ? Math.max(0, weights.settlingTime)
+      : 0,
+    steadyError: Number.isFinite(weights.steadyError)
+      ? Math.max(0, weights.steadyError)
+      : 0,
+    controlRipple: Number.isFinite(weights.controlRipple)
+      ? Math.max(0, weights.controlRipple)
+      : 0
+  };
+  const total =
+    sanitized.itae +
+    sanitized.overshoot +
+    sanitized.settlingTime +
+    sanitized.steadyError +
+    sanitized.controlRipple;
+
+  if (total <= 0) {
+    return { ...conservativeScoreWeights };
+  }
+
+  return {
+    itae: sanitized.itae / total,
+    overshoot: sanitized.overshoot / total,
+    settlingTime: sanitized.settlingTime / total,
+    steadyError: sanitized.steadyError / total,
+    controlRipple: sanitized.controlRipple / total
+  };
+};
+
 const scoreProfileDefinitions: Record<
   OptimizationScoreProfile,
   {
@@ -109,13 +164,7 @@ const scoreProfileDefinitions: Record<
   conservative: {
     label: "保守型",
     description: "更强调压制超调和振荡，适合希望响应更稳、更不冒进的场景。",
-    weights: {
-      itae: 0.35,
-      overshoot: 0.3,
-      settlingTime: 0.15,
-      steadyError: 0.1,
-      controlRipple: 0.1
-    }
+    weights: conservativeScoreWeights
   },
   "actuator-friendly": {
     label: "执行器保护型",
@@ -127,6 +176,11 @@ const scoreProfileDefinitions: Record<
       steadyError: 0.1,
       controlRipple: 0.25
     }
+  },
+  custom: {
+    label: "自定义权重",
+    description: "使用高级选项里的自定义评分权重，系统会自动按合计归一化。",
+    weights: DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS
   }
 };
 
@@ -217,15 +271,22 @@ export const getOptimizationScoreProfileDescription = (
 ): string => scoreProfileDefinitions[profile].description;
 
 export const getOptimizationScoreWeights = (
-  profile: OptimizationScoreProfile
-): OptimizationScoreWeights => scoreProfileDefinitions[profile].weights;
+  profile: OptimizationScoreProfile,
+  customScoreWeights?: OptimizationScoreWeights
+): OptimizationScoreWeights =>
+  profile === "custom"
+    ? normalizeOptimizationScoreWeights(
+        customScoreWeights ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS
+      )
+    : { ...scoreProfileDefinitions[profile].weights };
 
 export const calculateOptimizationScore = (
   metrics: PerformanceMetrics,
   baselineMetrics: PerformanceMetrics,
-  scoreProfile: OptimizationScoreProfile
+  scoreProfile: OptimizationScoreProfile,
+  customScoreWeights?: OptimizationScoreWeights
 ): number => {
-  const weights = getOptimizationScoreWeights(scoreProfile);
+  const weights = getOptimizationScoreWeights(scoreProfile, customScoreWeights);
 
   const score =
     normalizeAgainstBaseline(
@@ -699,7 +760,8 @@ export const combinePerformanceMetrics = (
   metricsList: PerformanceMetrics[],
   {
     baselineMetricsList,
-    scoreProfile = "balanced"
+    scoreProfile = "balanced",
+    customScoreWeights
   }: CombineMetricsOptions = {}
 ): PerformanceMetrics => {
   if (metricsList.length === 0) {
@@ -719,7 +781,8 @@ export const combinePerformanceMetrics = (
             calculateOptimizationScore(
               metrics,
               baselineMetricsList[index]!,
-              scoreProfile
+              scoreProfile,
+              customScoreWeights
             )
           ).toFixed(4)
         )
@@ -767,18 +830,82 @@ export const generatePidCandidates = (
 export const generateStagedProportionalCandidates = (
   currentPid: PidValues,
   minimumPid: PidValues = { p: 0, i: 0, d: 0 },
-  ratios = [0.85, 0.95, 1.05, 1.15, 1.3]
+  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
 ): PidValues[] => {
   const seen = new Set<string>();
 
   return ratios
     .map((ratio) => ({
       p: Number(clamp(currentPid.p * ratio, minimumPid.p, 500).toFixed(3)),
-      i: Number(clamp(currentPid.i, minimumPid.i, 500).toFixed(3)),
-      d: Number(clamp(currentPid.d, minimumPid.d, 500).toFixed(3))
+      i: clamp(currentPid.i, minimumPid.i, 500),
+      d: clamp(currentPid.d, minimumPid.d, 500)
     }))
     .filter((candidate) => {
-      const key = `${candidate.p.toFixed(3)}:${candidate.i.toFixed(3)}:${candidate.d.toFixed(3)}`;
+      const key = `${candidate.p.toFixed(3)}:${candidate.i}:${candidate.d}`;
+      const isCurrent =
+        candidate.p === currentPid.p &&
+        candidate.i === currentPid.i &&
+        candidate.d === currentPid.d;
+      if (seen.has(key) || isCurrent) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+};
+
+export const generateStagedIntegralCandidates = (
+  currentPid: PidValues,
+  minimumPid: PidValues = { p: 0, i: 0, d: 0 },
+  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
+): PidValues[] => {
+  const integralBase = Math.max(
+    currentPid.i,
+    currentPid.p * 0.02,
+    minimumPid.i + 0.005
+  );
+  const seen = new Set<string>();
+
+  return ratios
+    .map((ratio) => ({
+      p: clamp(currentPid.p, minimumPid.p, 500),
+      i: Number(clamp(integralBase * ratio, minimumPid.i, 500).toFixed(6)),
+      d: clamp(currentPid.d, minimumPid.d, 500)
+    }))
+    .filter((candidate) => {
+      const key = `${candidate.p}:${candidate.i.toFixed(6)}:${candidate.d}`;
+      const isCurrent =
+        candidate.p === currentPid.p &&
+        candidate.i === currentPid.i &&
+        candidate.d === currentPid.d;
+      if (seen.has(key) || isCurrent) {
+        return false;
+      }
+      seen.add(key);
+      return true;
+    });
+};
+
+export const generateStagedDerivativeCandidates = (
+  currentPid: PidValues,
+  minimumPid: PidValues = { p: 0, i: 0, d: 0 },
+  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
+): PidValues[] => {
+  const derivativeBase = Math.max(
+    currentPid.d,
+    currentPid.p * 0.005,
+    minimumPid.d + 0.002
+  );
+  const seen = new Set<string>();
+
+  return ratios
+    .map((ratio) => ({
+      p: clamp(currentPid.p, minimumPid.p, 500),
+      i: clamp(currentPid.i, minimumPid.i, 500),
+      d: Number(clamp(derivativeBase * ratio, minimumPid.d, 500).toFixed(6))
+    }))
+    .filter((candidate) => {
+      const key = `${candidate.p}:${candidate.i}:${candidate.d.toFixed(6)}`;
       const isCurrent =
         candidate.p === currentPid.p &&
         candidate.i === currentPid.i &&
@@ -861,7 +988,8 @@ export const assessOptimizationCandidate = (
 export const assessOptimizationPrefilter = (
   referenceMetrics: PerformanceMetrics,
   candidateMetrics: PerformanceMetrics,
-  scoreProfile: OptimizationScoreProfile = "conservative"
+  scoreProfile: OptimizationScoreProfile = "conservative",
+  customScoreWeights?: OptimizationScoreWeights
 ): OptimizationAcceptanceResult => {
   const overshootLimit =
     referenceMetrics.overshoot +
@@ -902,7 +1030,8 @@ export const assessOptimizationPrefilter = (
   const normalizedScore = calculateOptimizationScore(
     candidateMetrics,
     referenceMetrics,
-    scoreProfile
+    scoreProfile,
+    customScoreWeights
   );
   if (normalizedScore > 1.45) {
     return {

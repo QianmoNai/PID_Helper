@@ -1,8 +1,9 @@
 import type {
   ApplicationMode,
-  ControlSnapshot,
+  ControlMode,
   IdentificationSession,
   OptimizationConfig,
+  OptimizationScoreWeights,
   OptimizationSession
 } from "@shared/types";
 import {
@@ -14,25 +15,20 @@ import {
   listOptimizationScoreProfiles,
   listOptimizationStrategies
 } from "@shared/pid-optimizer";
+import { formatFloatValue } from "@shared/float-utils";
 
 interface IdentificationPrepPanelProps {
   applicationMode: ApplicationMode;
   connected: boolean;
-  control: ControlSnapshot;
-  draftOutput: number;
+  controlMode: ControlMode;
   autoIdentificationCaptureMs: number;
   identification: IdentificationSession;
   optimization: OptimizationSession;
-  onSetDraftOutput(value: number): void;
   onSetAutoIdentificationCaptureMs(value: number): void;
   onSetOptimizationField<K extends keyof OptimizationConfig>(
     field: K,
     value: OptimizationConfig[K]
   ): void;
-  onEnterOpenLoop(): Promise<void>;
-  onApplyOutput(): Promise<void>;
-  onStopOutput(): Promise<void>;
-  onRestoreClosedLoop(): Promise<void>;
   onRunAutoIdentification(): Promise<void>;
   onRunClosedLoopStepTest(): Promise<void>;
   onRunClosedLoopOptimization(): Promise<void>;
@@ -47,27 +43,41 @@ const optimizationBusy = (status: OptimizationSession["status"]): boolean =>
   status === "evaluating" ||
   status === "rolling_back";
 
+const formatPidTriplet = (pid: { p: number; i: number; d: number }): string =>
+  `${formatFloatValue(pid.p)} / ${formatFloatValue(pid.i)} / ${formatFloatValue(pid.d)}`;
+
+const scoreWeightFields: Array<{
+  field: keyof OptimizationScoreWeights;
+  label: string;
+}> = [
+  { field: "itae", label: "ITAE" },
+  { field: "overshoot", label: "超调" },
+  { field: "settlingTime", label: "调节时间" },
+  { field: "steadyError", label: "稳态误差" },
+  { field: "controlRipple", label: "控制抖动" }
+];
+
+const formatNormalizedWeight = (value: number): string =>
+  `${Math.round(value * 100)}%`;
+
 export const IdentificationPrepPanel = ({
   applicationMode,
   connected,
-  control,
-  draftOutput,
+  controlMode,
   autoIdentificationCaptureMs,
   identification,
   optimization,
-  onSetDraftOutput,
   onSetAutoIdentificationCaptureMs,
   onSetOptimizationField,
-  onEnterOpenLoop,
-  onApplyOutput,
-  onStopOutput,
-  onRestoreClosedLoop,
   onRunAutoIdentification,
   onRunClosedLoopStepTest,
   onRunClosedLoopOptimization,
   onStopClosedLoopOptimization
 }: IdentificationPrepPanelProps) => {
   const scoreProfileOptions = listOptimizationScoreProfiles();
+  const visibleScoreProfileOptions = optimization.config.advancedOptionsVisible
+    ? scoreProfileOptions
+    : scoreProfileOptions.filter((option) => option.value !== "custom");
   const strategyOptions = listOptimizationStrategies();
   const strategyLabel = getOptimizationStrategyLabel(optimization.config.strategy);
   const strategyDescription = getOptimizationStrategyDescription(
@@ -79,25 +89,39 @@ export const IdentificationPrepPanel = ({
   const scoreProfileDescription = getOptimizationScoreProfileDescription(
     optimization.config.scoreProfile
   );
-  const scoreWeights = getOptimizationScoreWeights(optimization.config.scoreProfile);
+  const scoreWeights = getOptimizationScoreWeights(
+    optimization.config.scoreProfile,
+    optimization.config.customScoreWeights
+  );
+  const normalizedCustomScoreWeights = getOptimizationScoreWeights(
+    "custom",
+    optimization.config.customScoreWeights
+  );
+  const customWeightTotal = scoreWeightFields.reduce(
+    (sum, { field }) => sum + optimization.config.customScoreWeights[field],
+    0
+  );
+  const handleCustomWeightChange = (
+    field: keyof OptimizationScoreWeights,
+    value: number
+  ): void => {
+    onSetOptimizationField("customScoreWeights", {
+      ...optimization.config.customScoreWeights,
+      [field]: value
+    });
+  };
   const applicationModeSummary =
     applicationMode === "speed-loop"
       ? "当前所有自动辨识和闭环自动优化，都按单回路速度环调节语境展示。"
       : "当前界面已切换为位置环调节背景，便于按位置目标、位置响应来组织联调。";
   const identificationHint =
     applicationMode === "speed-loop"
-      ? "一键自动辨识会用开环阶跃给出速度环 PID 初值；闭环自动优化可选择分阶段整定或 PSO 粒子群，并围绕测试目标值做负偏位置、目标位置、正偏位置这三个阶跃测试，综合评分更优才会保留。"
+      ? "一键自动辨识会按速度环分阶段执行：先用纯 P 找到合适的 P，再让 I 从 0 开始小步增加，最后让 D 从 0 开始细调，三段都只围绕当前速度目标 SP 做轻量观测。"
       : "当前已切换到位置环背景。现有自动辨识与闭环自动优化仍复用单回路阶跃辨识与跟踪评分流程，可作为位置环联调参考，但不等同于串级位置环专用辨识。";
   const optimizationHint =
     applicationMode === "speed-loop"
       ? "速度目标值 SP 表示自动优化时重点考察的中心目标值；目标值正负变化范围表示会围绕该中心目标值向下、向上各偏移多少，形成三位置测试点。阶跃响应测试会按 SP -> 负偏位置 -> 目标位置 -> 正偏位置 -> 目标位置 的四段路径执行。"
       : "位置目标值 SP 表示自动优化时重点考察的中心目标值；目标值正负变化范围表示围绕该中心位置向下、向上各偏移多少，形成三位置测试点。阶跃响应测试会按 SP -> 负偏位置 -> 目标位置 -> 正偏位置 -> 目标位置 的四段路径执行。";
-  const outputLabel =
-    applicationMode === "speed-loop" ? "当前固定输出" : "当前辨识激励输出";
-  const draftOutputLabel =
-    applicationMode === "speed-loop"
-      ? "固定输出草稿（0.000 ~ 1.000）"
-      : "辨识激励草稿（0.000 ~ 1.000）";
   const optimizationTitle =
     applicationMode === "speed-loop" ? "速度环闭环自动优化" : "位置环闭环自动优化";
   const targetSetpointLabel =
@@ -139,7 +163,7 @@ export const IdentificationPrepPanel = ({
   const identificationCaptureSeconds = autoIdentificationCaptureMs / 1000;
   const identificationCaptureHint =
     applicationMode === "speed-loop"
-      ? `自动辨识会固定采样 ${identificationCaptureSeconds.toFixed(1)} 秒后计算速度环 PID 初值；稳态检测只作为采样质量提示，不再决定是否结束。`
+      ? `速度环自动辨识会使用这里设置的速度目标 SP；采样时长会作为每个阶段单次观测的参考上限，流程按 P -> I -> D 执行。`
       : `自动辨识会固定采样 ${identificationCaptureSeconds.toFixed(1)} 秒后计算位置环 PID 初值；若质量提示未完全稳定，可以适当延长采样时长。`;
 
   return (
@@ -149,22 +173,12 @@ export const IdentificationPrepPanel = ({
           <p className="eyebrow">Identification Prep</p>
           <h2>自动辨识</h2>
         </div>
-        <div
-          className={`send-pill status-${control.mode === "open" ? "sending" : "success"}`}
-        >
-          {control.mode === "open" ? "OPEN LOOP" : "CLOSED LOOP"}
+        <div className={`send-pill status-${identification.status === "failed" ? "failed" : identification.status === "running" || identification.status === "preparing" || identification.status === "analyzing" ? "sending" : "success"}`}>
+          {identification.status.toUpperCase()}
         </div>
       </div>
 
       <div className="identification-grid">
-        <div className="metric-card">
-          <span>当前控制模式</span>
-          <strong>{control.mode === "open" ? "开环" : "闭环"}</strong>
-        </div>
-        <div className="metric-card">
-          <span>{outputLabel}</span>
-          <strong>{control.output.toFixed(3)}</strong>
-        </div>
         <div className="metric-card">
           <span>辨识状态</span>
           <strong>{identification.status}</strong>
@@ -179,28 +193,15 @@ export const IdentificationPrepPanel = ({
 
       <div className="identification-fields">
         <label className="field">
-          <span>{draftOutputLabel}</span>
+          <span>{targetSetpointLabel}</span>
           <input
             className="number-input"
             type="number"
-            step="0.01"
-            min={0}
-            max={1}
-            value={draftOutput}
-            onChange={(event) => onSetDraftOutput(Number(event.target.value))}
-          />
-        </label>
-
-        <label className="field">
-          <span>快速滑块</span>
-          <input
-            className="range-input"
-            type="range"
-            step="0.01"
-            min={0}
-            max={1}
-            value={draftOutput}
-            onChange={(event) => onSetDraftOutput(Number(event.target.value))}
+            step="0.1"
+            value={optimization.config.targetSetpoint}
+            onChange={(event) =>
+              onSetOptimizationField("targetSetpoint", Number(event.target.value))
+            }
           />
         </label>
 
@@ -227,26 +228,73 @@ export const IdentificationPrepPanel = ({
         <div className="identification-grid">
           <div className="metric-card">
             <span>建议 P / I / D</span>
-            <strong>
-              {identification.result.recommendedPid.p.toFixed(3)} /{" "}
-              {identification.result.recommendedPid.i.toFixed(3)} /{" "}
-              {identification.result.recommendedPid.d.toFixed(3)}
-            </strong>
+            <strong>{formatPidTriplet(identification.result.recommendedPid)}</strong>
           </div>
-          <div className="metric-card">
-            <span>阶跃输出</span>
-            <strong>{identification.result.stepOutput.toFixed(3)}</strong>
-          </div>
-          <div className="metric-card">
-            <span>过程增益 K</span>
-            <strong>{identification.result.processGain.toFixed(3)}</strong>
-          </div>
-          <div className="metric-card">
-            <span>L / T</span>
-            <strong>
-              {identification.result.deadTimeMs}ms / {identification.result.timeConstantMs}ms
-            </strong>
-          </div>
+          {identification.result.pureP ? (
+            <>
+              <div className="metric-card">
+                <span>目标 SP</span>
+                <strong>{formatFloatValue(identification.result.pureP.targetSetpoint)}</strong>
+              </div>
+              <div className="metric-card">
+                <span>纯 P 静差</span>
+                <strong>
+                  {identification.result.pureP.steadyErrorPercent.toFixed(1)}%
+                </strong>
+              </div>
+              <div className="metric-card">
+                <span>稳态实际值</span>
+                <strong>{formatFloatValue(identification.result.pureP.steadyActual)}</strong>
+              </div>
+              <div className="metric-card">
+                <span>纯 P / 测试次数</span>
+                <strong>
+                  {formatFloatValue(identification.result.pureP.selectedP)} /{" "}
+                  {identification.result.pureP.trialCount}
+                </strong>
+              </div>
+              {identification.result.stagedSpeedLoop ? (
+                <>
+                  <div className="metric-card">
+                    <span>I 阶段 / 静差</span>
+                    <strong>
+                      {formatFloatValue(identification.result.stagedSpeedLoop.iStage.selectedI)} /{" "}
+                      {identification.result.stagedSpeedLoop.iStage.steadyErrorPercent.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="metric-card">
+                    <span>D 阶段 / 超调</span>
+                    <strong>
+                      {formatFloatValue(identification.result.stagedSpeedLoop.dStage.selectedD)} /{" "}
+                      {identification.result.stagedSpeedLoop.dStage.overshootPercent.toFixed(1)}%
+                    </strong>
+                  </div>
+                  <div className="metric-card">
+                    <span>总测试次数</span>
+                    <strong>{identification.result.stagedSpeedLoop.totalTrialCount}</strong>
+                  </div>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <div className="metric-card">
+                <span>阶跃输出</span>
+                <strong>{identification.result.stepOutput.toFixed(3)}</strong>
+              </div>
+              <div className="metric-card">
+                <span>过程增益 K</span>
+                <strong>{identification.result.processGain.toFixed(3)}</strong>
+              </div>
+              <div className="metric-card">
+                <span>L / T</span>
+                <strong>
+                  {identification.result.deadTimeMs}ms /{" "}
+                  {identification.result.timeConstantMs}ms
+                </strong>
+              </div>
+            </>
+          )}
           {identification.quality ? (
             <div className="metric-card">
               <span>采样质量</span>
@@ -273,26 +321,6 @@ export const IdentificationPrepPanel = ({
           identification.status === "analyzing"
             ? "辨识中..."
             : "一键自动辨识"}
-        </button>
-        <button
-          className="secondary-button"
-          onClick={() => void onEnterOpenLoop()}
-          disabled={
-            !connected ||
-            control.mode === "open" ||
-            identification.status === "preparing" ||
-            identification.status === "running" ||
-            identification.status === "analyzing"
-          }
-        >
-          进入开环
-        </button>
-        <button
-          className="ghost-button"
-          onClick={() => void onRestoreClosedLoop()}
-          disabled={!connected}
-        >
-          恢复闭环
         </button>
       </div>
 
@@ -349,11 +377,7 @@ export const IdentificationPrepPanel = ({
             <div className="identification-grid">
               <div className="metric-card">
                 <span>测试 PID</span>
-                <strong>
-                  {optimization.stepTest.pid.p.toFixed(3)} /{" "}
-                  {optimization.stepTest.pid.i.toFixed(3)} /{" "}
-                  {optimization.stepTest.pid.d.toFixed(3)}
-                </strong>
+                <strong>{formatPidTriplet(optimization.stepTest.pid)}</strong>
               </div>
               <div className="metric-card">
                 <span>综合调节时间</span>
@@ -418,7 +442,7 @@ export const IdentificationPrepPanel = ({
               className="primary-button"
               onClick={() => void onRunClosedLoopStepTest()}
               disabled={
-                !connected || control.mode !== "closed" || optimizationBusy(optimization.status)
+                !connected || controlMode !== "closed" || optimizationBusy(optimization.status)
               }
             >
               {stepTestRunning ? "测试中..." : stepTestButtonLabel}
@@ -519,14 +543,77 @@ export const IdentificationPrepPanel = ({
                   )
                 }
               >
-                {scoreProfileOptions.map((option) => (
+                {visibleScoreProfileOptions.map((option) => (
                   <option key={option.value} value={option.value}>
                     {option.label}
                   </option>
                 ))}
               </select>
             </label>
+
+            <div className="field">
+              <span>高级选项</span>
+              <button
+                type="button"
+                className={`toggle-switch ${
+                  optimization.config.advancedOptionsVisible ? "toggle-on" : ""
+                }`}
+                aria-pressed={optimization.config.advancedOptionsVisible}
+                onClick={() =>
+                  onSetOptimizationField(
+                    "advancedOptionsVisible",
+                    !optimization.config.advancedOptionsVisible
+                  )
+                }
+              >
+                <span className="toggle-knob" />
+                <strong>
+                  {optimization.config.advancedOptionsVisible ? "已开启" : "已关闭"}
+                </strong>
+              </button>
+            </div>
           </div>
+
+          {optimization.config.advancedOptionsVisible ? (
+            <div className="custom-weight-panel">
+              <div className="custom-weight-heading">
+                <strong>自定义评分权重</strong>
+                <span>
+                  滑块按百分比保存，评分模板选择“自定义权重”时生效。
+                </span>
+              </div>
+              <div className="weight-slider-grid">
+                {scoreWeightFields.map(({ field, label }) => (
+                  <label key={field} className="weight-slider-row">
+                    <span>{label}</span>
+                    <input
+                      className="range-input"
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={1}
+                      value={optimization.config.customScoreWeights[field]}
+                      onChange={(event) =>
+                        handleCustomWeightChange(field, Number(event.target.value))
+                      }
+                    />
+                    <strong>{optimization.config.customScoreWeights[field]}%</strong>
+                  </label>
+                ))}
+              </div>
+              <p className="inline-hint">
+                原始合计 {customWeightTotal}%；自定义归一化权重：ITAE{" "}
+                {formatNormalizedWeight(normalizedCustomScoreWeights.itae)}，超调{" "}
+                {formatNormalizedWeight(normalizedCustomScoreWeights.overshoot)}
+                ，调节时间{" "}
+                {formatNormalizedWeight(normalizedCustomScoreWeights.settlingTime)}
+                ，稳态误差{" "}
+                {formatNormalizedWeight(normalizedCustomScoreWeights.steadyError)}
+                ，控制抖动{" "}
+                {formatNormalizedWeight(normalizedCustomScoreWeights.controlRipple)}。
+              </p>
+            </div>
+          ) : null}
 
           <p className="inline-hint">{optimizationHint}</p>
           <p className="inline-hint">
@@ -594,11 +681,7 @@ export const IdentificationPrepPanel = ({
             <div className="identification-grid">
               <div className="metric-card">
                 <span>最佳 PID</span>
-                <strong>
-                  {optimization.result.bestPid.p.toFixed(3)} /{" "}
-                  {optimization.result.bestPid.i.toFixed(3)} /{" "}
-                  {optimization.result.bestPid.d.toFixed(3)}
-                </strong>
+                <strong>{formatPidTriplet(optimization.result.bestPid)}</strong>
               </div>
               <div className="metric-card">
                 <span>基线分数</span>
@@ -619,11 +702,7 @@ export const IdentificationPrepPanel = ({
             <div className="identification-grid">
               <div className="metric-card">
                 <span>最近粒子 PID</span>
-                <strong>
-                  {optimization.latestTrial.pid.p.toFixed(3)} /{" "}
-                  {optimization.latestTrial.pid.i.toFixed(3)} /{" "}
-                  {optimization.latestTrial.pid.d.toFixed(3)}
-                </strong>
+                <strong>{formatPidTriplet(optimization.latestTrial.pid)}</strong>
               </div>
               <div className="metric-card">
                 <span>最近粒子分数</span>
@@ -645,7 +724,7 @@ export const IdentificationPrepPanel = ({
               className="primary-button"
               onClick={() => void onRunClosedLoopOptimization()}
               disabled={
-                !connected || control.mode !== "closed" || optimizationBusy(optimization.status)
+                !connected || controlMode !== "closed" || optimizationBusy(optimization.status)
               }
             >
               {optimizationRunningNow ? "优化中..." : optimizeButtonLabel}

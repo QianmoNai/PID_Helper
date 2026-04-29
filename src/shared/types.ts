@@ -64,12 +64,47 @@ export type IdentificationStatus =
 
 export interface IdentificationResult {
   recommendedPid: PidValues;
+  method?: "open-loop-step" | "speed-loop-staged";
   stepOutput: number;
   initialValue: number;
   finalValue: number;
   processGain: number;
   deadTimeMs: number;
   timeConstantMs: number;
+  pureP?: {
+    targetSetpoint: number;
+    selectedP: number;
+    steadyActual: number;
+    steadyError: number;
+    steadyErrorPercent: number;
+    actualRipple: number;
+    inputRipple: number;
+    trialCount: number;
+  };
+  stagedSpeedLoop?: {
+    targetSetpoint: number;
+    iStage: {
+      selectedI: number;
+      steadyError: number;
+      steadyErrorPercent: number;
+      overshootPercent: number;
+      settlingTimeMs: number;
+      actualRipple: number;
+      inputRipple: number;
+      trialCount: number;
+    };
+    dStage: {
+      selectedD: number;
+      steadyError: number;
+      steadyErrorPercent: number;
+      overshootPercent: number;
+      settlingTimeMs: number;
+      actualRipple: number;
+      inputRipple: number;
+      trialCount: number;
+    };
+    totalTrialCount: number;
+  };
 }
 
 export interface IdentificationQuality {
@@ -121,7 +156,8 @@ export interface StepResponseMetrics {
 export type OptimizationScoreProfile =
   | "balanced"
   | "conservative"
-  | "actuator-friendly";
+  | "actuator-friendly"
+  | "custom";
 
 export type OptimizationStrategy = "staged" | "pso";
 
@@ -140,6 +176,14 @@ export interface OptimizationConfig {
   maxRounds: number;
   scoreProfile: OptimizationScoreProfile;
   strategy: OptimizationStrategy;
+  advancedOptionsVisible: boolean;
+  customScoreWeights: OptimizationScoreWeights;
+}
+
+export interface OptimizationPreferences {
+  advancedOptionsVisible: boolean;
+  scoreProfile: OptimizationScoreProfile;
+  customScoreWeights: OptimizationScoreWeights;
 }
 
 export interface OptimizationTrialResult {
@@ -215,6 +259,7 @@ export interface StoredSettings {
   recentConnection?: PortConfig;
   lastAppliedPid?: PidValues;
   applicationMode?: ApplicationMode;
+  optimizationPreferences?: OptimizationPreferences;
 }
 
 export type LogLevel = "debug" | "info" | "warn" | "error";

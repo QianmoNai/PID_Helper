@@ -3,3 +3,5 @@ export const SAMPLE_WINDOW_MAX_AGE_MS = 30_000;
 export const SAMPLE_WINDOW_MAX_POINTS = 600;
 export const CHART_REFRESH_INTERVAL_MS = 100;
 export const CHART_RENDER_MAX_POINTS = 240;
+export const POSITION_ANGLE_MIN = -180;
+export const POSITION_ANGLE_MAX = 180;

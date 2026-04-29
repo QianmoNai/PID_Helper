@@ -139,6 +139,7 @@ ACK 帧也改为二进制浮点数组形式。
 | `2` | `MODE` |
 | `3` | `OUT` |
 | `4` | `SP` |
+| `5` | `APPMODE` |
 
 当前 `value` 约定：
 
@@ -146,6 +147,7 @@ ACK 帧也改为二进制浮点数组形式。
 - `MODE` ACK：`1=open`，`0=closed`
 - `OUT` ACK：返回当前实际应用输出值
 - `SP` ACK：返回当前实际应用目标值
+- `APPMODE` ACK：`1=position-loop`，`0=speed-loop`
 
 说明：
 
@@ -202,6 +204,7 @@ AA 55 cmd seq arg0 arg1 arg2 sum
 | `2` | `MODE` |
 | `3` | `OUT` |
 | `4` | `SP` |
+| `5` | `APPMODE` |
 
 校验规则：
 
@@ -260,6 +263,25 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 
 - `setpoint` 直接按 `float32 little-endian` 下发
 
+## 4.6 应用背景切换
+
+结构：
+
+```text
+AA 55 05 seq appmode 0.0 0.0 sum
+```
+
+其中：
+
+- `appmode = 0.0f` 表示速度环 PID 调节模式
+- `appmode = 1.0f` 表示位置环 PID 调节模式
+
+说明：
+
+- 该命令只描述当前调参背景，不等同于 `MODE(open/closed)`
+- 下位机收到后应在运行时切换当前被调节的 PID 对象
+- 上位机会等待 `APPMODE` ACK；连接后也会主动同步当前本地应用背景
+
 ## 5. 软件功能与通信实现
 
 | 软件功能 | 串口实现 |
@@ -271,6 +293,7 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 | 恢复闭环 | 发送 `AA 55 02 seq 0.0 0.0 0.0 sum`，等待 `MODE` ACK |
 | 固定输出 | 发送 `AA 55 03 seq output 0.0 0.0 sum`，等待 `OUT` ACK |
 | 目标值下发 | 发送 `AA 55 04 seq setpoint 0.0 0.0 sum`，等待 `SP` ACK |
+| 应用背景切换 | 发送 `AA 55 05 seq appmode 0.0 0.0 sum`，等待 `APPMODE` ACK |
 | 自动辨识 | 本地算法编排 `MODE -> OUT -> PID -> OUT -> MODE` |
 | 阶跃响应测试 | 本地算法编排 `PID -> SP -> SP -> SP -> SP` |
 | 闭环自动优化 | 本地算法编排多轮 `PID + SP` |
@@ -315,6 +338,8 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 - `error`
 - `kp / ki / kd`
 
+应用背景选择由独立的 `APPMODE` 命令同步，不改变采样帧结构。
+
 ## 8. 解析与异常处理
 
 当前解析器支持：
@@ -346,6 +371,7 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 4. 命令参数必须按 `float32 little-endian` 读取
 5. ACK 帧按 `[commandId, statusCode, value, seq] + tail` 返回
 6. 若发送图片前导帧，随后原始图片字节数量必须严格等于 `IMG_SIZE`
+7. `APPMODE` 收到后应切换当前 PID 调节背景，并返回对应 ACK
 
 ## 10. 参考实现位置
 

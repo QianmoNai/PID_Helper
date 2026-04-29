@@ -121,6 +121,25 @@ describe("FeedbackProtocolParser", () => {
     expect(result.stats.anomalyCount).toBe(0);
   });
 
+  it("parses binary ACK frames for application mode commands", () => {
+    const parser = new FeedbackProtocolParser();
+
+    const result = parser.push(buildAckFrame("APPMODE", true, 1, 4), 60);
+
+    expect(result.samples).toEqual([]);
+    expect(result.acknowledgements).toEqual([
+      {
+        kind: "ack",
+        command: "APPMODE",
+        ok: true,
+        value: 1,
+        sequence: 4
+      }
+    ]);
+    expect(result.stats.validFrames).toBe(1);
+    expect(result.stats.anomalyCount).toBe(0);
+  });
+
   it("skips image preframes and raw image bytes without corrupting the following telemetry frame", () => {
     const parser = new FeedbackProtocolParser();
     const imagePreFrame = Buffer.alloc(28);

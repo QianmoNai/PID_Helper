@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type {
   ApplicationMode,
+  OptimizationPreferences,
   PidValues,
   PortConfig,
   StoredSettings
@@ -29,6 +30,12 @@ export class SettingsRepository {
 
   async saveApplicationMode(mode: ApplicationMode): Promise<StoredSettings> {
     return this.update({ applicationMode: mode });
+  }
+
+  async saveOptimizationPreferences(
+    optimizationPreferences: OptimizationPreferences
+  ): Promise<StoredSettings> {
+    return this.update({ optimizationPreferences });
   }
 
   async update(partial: Partial<StoredSettings>): Promise<StoredSettings> {

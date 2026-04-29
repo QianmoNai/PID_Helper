@@ -9,6 +9,7 @@ import type {
   ControlMode,
   LogFileSnapshot,
   LogLevel,
+  OptimizationPreferences,
   PidValues,
   PortConfig
 } from "@shared/types";
@@ -271,6 +272,11 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("settings:setApplicationMode", async (_event, mode: ApplicationMode) =>
     settingsRepository.saveApplicationMode(mode)
   );
+  ipcMain.handle(
+    "settings:setOptimizationPreferences",
+    async (_event, preferences: OptimizationPreferences) =>
+      settingsRepository.saveOptimizationPreferences(preferences)
+  );
   ipcMain.handle("serial:listPorts", async () => serialService.listPorts());
   ipcMain.handle("serial:getSnapshot", async () => serialService.getConnectionSnapshot());
   ipcMain.handle("serial:getControlSnapshot", async () => serialService.getControlSnapshot());
@@ -281,6 +287,9 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("serial:close", async () => serialService.closeConnection());
   ipcMain.handle("serial:reconnect", async () => serialService.reconnect());
   ipcMain.handle("serial:writePid", async (_event, pid: PidValues) => serialService.writePid(pid));
+  ipcMain.handle("serial:setApplicationMode", async (_event, mode: ApplicationMode) =>
+    serialService.setApplicationMode(mode)
+  );
   ipcMain.handle("serial:setControlMode", async (_event, mode: ControlMode) =>
     serialService.setControlMode(mode)
   );

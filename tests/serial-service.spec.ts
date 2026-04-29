@@ -177,6 +177,46 @@ describe("SerialService", () => {
     await cleanupSettingsDir(settingsPath);
   });
 
+  it("sends application mode writes with the fixed-header float32 control protocol", async () => {
+    const settingsPath = await createTempSettingsPath();
+    let capturedWrite: Buffer | undefined;
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      activeSession: {
+        config: PortConfig;
+        close(): Promise<void>;
+        write(data: Buffer): Promise<void>;
+        isOpen(): boolean;
+      };
+      handleData(chunk: Buffer): void;
+    };
+
+    service.activeSession = {
+      config: mockConfig,
+      close: async () => undefined,
+      write: async (data: Buffer) => {
+        capturedWrite = Buffer.from(data);
+        service.handleData(buildAckFrame("APPMODE", true, 1, 0));
+      },
+      isOpen: () => true
+    };
+
+    await expect(service.setApplicationMode("position-loop")).resolves.toMatchObject({
+      ok: true,
+      message: "设备已切换到位置环 PID 调节模式"
+    });
+
+    const parsed = parseControlCommandFrame(capturedWrite ?? Buffer.alloc(0));
+    expect(parsed).toMatchObject({
+      command: "APPMODE",
+      sequence: 0
+    });
+    expect(parsed?.args[0]).toBeCloseTo(1, 6);
+    expect(parsed?.args[1]).toBeCloseTo(0, 6);
+    expect(parsed?.args[2]).toBeCloseTo(0, 6);
+
+    await cleanupSettingsDir(settingsPath);
+  });
+
   it("stores parsed RX traces as feedback data and response data", async () => {
     const settingsPath = await createTempSettingsPath();
     const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
@@ -321,6 +361,33 @@ describe("SerialService", () => {
       ok: true,
       message: "设备已恢复闭环模式"
     });
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
+  it("acknowledges application mode changes in the mock device", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
+      activeSession?: {
+        applicationMode?: string;
+      };
+    };
+
+    await service.openConnection(mockConfig);
+
+    const modePromise = service.setApplicationMode("position-loop");
+    await vi.advanceTimersByTimeAsync(260);
+    await expect(modePromise).resolves.toMatchObject({
+      ok: true,
+      message: "设备已切换到位置环 PID 调节模式"
+    });
+
+    expect(service.activeSession?.applicationMode).toBe("position-loop");
+
+    const history = service.getTraceHistory();
+    expect(history.some((entry) => entry.text.includes("command: APPMODE"))).toBe(true);
+    expect(history.some((entry) => entry.text.includes("value: 1"))).toBe(true);
 
     await service.closeConnection();
     await cleanupSettingsDir(settingsPath);
