@@ -169,6 +169,12 @@ export interface OptimizationScoreWeights {
   controlRipple: number;
 }
 
+export interface OptimizationStagedTuningPercentages {
+  p: number[];
+  i: number[];
+  d: number[];
+}
+
 export interface OptimizationConfig {
   targetSetpoint: number;
   maxStepDelta: number;
@@ -178,12 +184,16 @@ export interface OptimizationConfig {
   strategy: OptimizationStrategy;
   advancedOptionsVisible: boolean;
   customScoreWeights: OptimizationScoreWeights;
+  stagedTuningPercentages: OptimizationStagedTuningPercentages;
+  microAdjustmentPercent: number;
 }
 
 export interface OptimizationPreferences {
   advancedOptionsVisible: boolean;
   scoreProfile: OptimizationScoreProfile;
   customScoreWeights: OptimizationScoreWeights;
+  stagedTuningPercentages: OptimizationStagedTuningPercentages;
+  microAdjustmentPercent: number;
 }
 
 export interface OptimizationTrialResult {

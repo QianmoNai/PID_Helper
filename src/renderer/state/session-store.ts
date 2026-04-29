@@ -38,17 +38,24 @@ import {
 import {
   assessOptimizationCandidate,
   assessOptimizationPrefilter,
+  buildStagedTuningRatios,
   buildOptimizationTargets,
   combinePerformanceMetrics,
   DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+  DEFAULT_MICRO_ADJUSTMENT_PERCENT,
+  DEFAULT_STAGED_TUNING_PERCENTAGES,
   evaluateClosedLoopResponse,
   evaluateStepResponseMetrics,
+  generateStagedMicroAdjustmentCandidates,
   generateStagedDerivativeCandidates,
   generateStagedIntegralCandidates,
   generateStagedProportionalCandidates,
   getOptimizationScoreProfileLabel,
   inspectClosedLoopSettling,
   inspectClosedLoopTracking,
+  normalizeCustomOptimizationScoreWeights,
+  sanitizeMicroAdjustmentPercent,
+  sanitizeStagedTuningPercentages,
   summarizeStepResponseMetrics,
   validateOptimizationTarget
 } from "@shared/pid-optimizer";
@@ -63,6 +70,7 @@ import type {
   OptimizationConfig,
   OptimizationPreferences,
   OptimizationScoreWeights,
+  OptimizationStagedTuningPercentages,
   OptimizationSession,
   ParsedSample,
   ParserStats,
@@ -125,27 +133,19 @@ const cloneScoreWeights = (
   controlRipple: weights.controlRipple
 });
 
-const clampScoreWeightInput = (value: number): number =>
-  Math.min(100, Math.max(0, Math.round(Number.isFinite(value) ? value : 0)));
-
 const sanitizeCustomScoreWeights = (
   weights?: Partial<OptimizationScoreWeights>
-): OptimizationScoreWeights => ({
-  itae: clampScoreWeightInput(
-    weights?.itae ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.itae
-  ),
-  overshoot: clampScoreWeightInput(
-    weights?.overshoot ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.overshoot
-  ),
-  settlingTime: clampScoreWeightInput(
-    weights?.settlingTime ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.settlingTime
-  ),
-  steadyError: clampScoreWeightInput(
-    weights?.steadyError ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.steadyError
-  ),
-  controlRipple: clampScoreWeightInput(
-    weights?.controlRipple ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.controlRipple
-  )
+): OptimizationScoreWeights =>
+  normalizeCustomOptimizationScoreWeights(
+    weights ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS
+  );
+
+const cloneStagedTuningPercentages = (
+  percentages: OptimizationStagedTuningPercentages
+): OptimizationStagedTuningPercentages => ({
+  p: [...percentages.p],
+  i: [...percentages.i],
+  d: [...percentages.d]
 });
 
 const createDefaultOptimizationConfig = (): OptimizationConfig => ({
@@ -156,7 +156,11 @@ const createDefaultOptimizationConfig = (): OptimizationConfig => ({
   scoreProfile: "conservative",
   strategy: "staged",
   advancedOptionsVisible: false,
-  customScoreWeights: sanitizeCustomScoreWeights()
+  customScoreWeights: sanitizeCustomScoreWeights(),
+  stagedTuningPercentages: sanitizeStagedTuningPercentages(
+    DEFAULT_STAGED_TUNING_PERCENTAGES
+  ),
+  microAdjustmentPercent: DEFAULT_MICRO_ADJUSTMENT_PERCENT
 });
 
 const createOptimizationConfig = (
@@ -172,7 +176,13 @@ const createOptimizationConfig = (
     ...createDefaultOptimizationConfig(),
     advancedOptionsVisible,
     scoreProfile,
-    customScoreWeights: sanitizeCustomScoreWeights(preferences?.customScoreWeights)
+    customScoreWeights: sanitizeCustomScoreWeights(preferences?.customScoreWeights),
+    stagedTuningPercentages: sanitizeStagedTuningPercentages(
+      preferences?.stagedTuningPercentages
+    ),
+    microAdjustmentPercent: sanitizeMicroAdjustmentPercent(
+      preferences?.microAdjustmentPercent
+    )
   };
 };
 
@@ -184,7 +194,10 @@ const defaultOptimization = (
   message: "等待执行闭环自动优化",
   config: {
     ...config,
-    customScoreWeights: cloneScoreWeights(config.customScoreWeights)
+    customScoreWeights: cloneScoreWeights(config.customScoreWeights),
+    stagedTuningPercentages: cloneStagedTuningPercentages(
+      config.stagedTuningPercentages
+    )
   },
   round: 0
 });
@@ -518,8 +531,37 @@ const buildOptimizationPreferences = (
 ): OptimizationPreferences => ({
   advancedOptionsVisible: config.advancedOptionsVisible,
   scoreProfile: config.scoreProfile,
-  customScoreWeights: sanitizeCustomScoreWeights(config.customScoreWeights)
+  customScoreWeights: sanitizeCustomScoreWeights(config.customScoreWeights),
+  stagedTuningPercentages: sanitizeStagedTuningPercentages(
+    config.stagedTuningPercentages
+  ),
+  microAdjustmentPercent: sanitizeMicroAdjustmentPercent(config.microAdjustmentPercent)
 });
+
+const resolveEffectiveStagedTuningSettings = (
+  config: OptimizationConfig
+): {
+  stagedTuningPercentages: OptimizationStagedTuningPercentages;
+  microAdjustmentPercent: number;
+} => {
+  if (!config.advancedOptionsVisible) {
+    return {
+      stagedTuningPercentages: sanitizeStagedTuningPercentages(
+        DEFAULT_STAGED_TUNING_PERCENTAGES
+      ),
+      microAdjustmentPercent: DEFAULT_MICRO_ADJUSTMENT_PERCENT
+    };
+  }
+
+  return {
+    stagedTuningPercentages: sanitizeStagedTuningPercentages(
+      config.stagedTuningPercentages
+    ),
+    microAdjustmentPercent: sanitizeMicroAdjustmentPercent(
+      config.microAdjustmentPercent
+    )
+  };
+};
 
 const persistOptimizationPreferences = (config: OptimizationConfig): void => {
   if (!window.pidApi?.saveOptimizationPreferences) {
@@ -1631,6 +1673,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         [field]:
           field === "customScoreWeights"
             ? sanitizeCustomScoreWeights(value as OptimizationScoreWeights)
+            : field === "stagedTuningPercentages"
+              ? sanitizeStagedTuningPercentages(
+                  value as Partial<OptimizationStagedTuningPercentages>
+                )
+              : field === "microAdjustmentPercent"
+                ? sanitizeMicroAdjustmentPercent(value as number)
             : value
       } as OptimizationConfig;
 
@@ -1656,6 +1704,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
       nextConfig.customScoreWeights = sanitizeCustomScoreWeights(
         nextConfig.customScoreWeights
+      );
+      nextConfig.stagedTuningPercentages = sanitizeStagedTuningPercentages(
+        nextConfig.stagedTuningPercentages
+      );
+      nextConfig.microAdjustmentPercent = sanitizeMicroAdjustmentPercent(
+        nextConfig.microAdjustmentPercent
       );
       persistOptimizationPreferences(nextConfig);
 
@@ -2639,6 +2693,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       const runStagedOptimization = async (): Promise<void> => {
         let stagePid = clonePid(baselinePid);
         let stageMetrics = baselineMetrics!;
+        const {
+          stagedTuningPercentages,
+          microAdjustmentPercent
+        } = resolveEffectiveStagedTuningSettings(
+          state.optimization.config
+        );
 
         const testCandidate = async (
           rawCandidate: PidValues,
@@ -2692,14 +2752,22 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         };
 
         const pCandidates = uniquePidCandidates(
-          generateStagedProportionalCandidates(stagePid, optimizationMinimumPid)
+          generateStagedProportionalCandidates(
+            stagePid,
+            optimizationMinimumPid,
+            buildStagedTuningRatios(stagedTuningPercentages.p)
+          )
         );
         for (const candidate of pCandidates) {
           await testCandidate(candidate, "P 阶段：保留 I/D，只调整比例增益");
         }
 
         const iSeeds = uniquePidCandidates(
-          generateStagedIntegralCandidates(stagePid, optimizationMinimumPid)
+          generateStagedIntegralCandidates(
+            stagePid,
+            optimizationMinimumPid,
+            buildStagedTuningRatios(stagedTuningPercentages.i)
+          )
         );
         for (const candidate of iSeeds) {
           await testCandidate(candidate, "I 阶段：微调积分增益消除静差");
@@ -2707,7 +2775,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
         if (stageMetrics.overshoot > 0.025 || stageMetrics.controlRipple > baselineMetrics!.controlRipple * 1.1) {
           const dSeeds = uniquePidCandidates(
-            generateStagedDerivativeCandidates(stagePid, optimizationMinimumPid)
+            generateStagedDerivativeCandidates(
+              stagePid,
+              optimizationMinimumPid,
+              buildStagedTuningRatios(stagedTuningPercentages.d)
+            )
           );
           for (const candidate of dSeeds) {
             await testCandidate(candidate, "D 阶段：微调微分增益压制超调");
@@ -2715,14 +2787,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
         }
 
         const microCandidates = uniquePidCandidates(
-          [
-            { ...stagePid, p: stagePid.p * 0.95 },
-            { ...stagePid, p: stagePid.p * 1.05 },
-            { ...stagePid, i: stagePid.i * 0.95 },
-            { ...stagePid, i: stagePid.i * 1.05 },
-            { ...stagePid, d: stagePid.d * 0.95 },
-            { ...stagePid, d: stagePid.d * 1.05 }
-          ].map((candidate) =>
+          generateStagedMicroAdjustmentCandidates(
+            stagePid,
+            optimizationMinimumPid,
+            microAdjustmentPercent
+          ).map((candidate) =>
             clampPidForOptimization(candidate, optimizationMinimumPid)
           )
         );

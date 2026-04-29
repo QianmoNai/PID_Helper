@@ -2,6 +2,7 @@ import type {
   OptimizationConfig,
   OptimizationScoreProfile,
   OptimizationScoreWeights,
+  OptimizationStagedTuningPercentages,
   OptimizationStrategy,
   ParsedSample,
   PerformanceMetrics,
@@ -103,6 +104,255 @@ export const DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS: OptimizationScoreWeights
   steadyError: 10,
   controlRipple: 10
 };
+
+export const OPTIMIZATION_SCORE_WEIGHT_FIELDS: Array<keyof OptimizationScoreWeights> = [
+  "itae",
+  "overshoot",
+  "settlingTime",
+  "steadyError",
+  "controlRipple"
+];
+
+const SCORE_WEIGHT_PERCENT_TOTAL = 100;
+const SCORE_WEIGHT_EPSILON = 0.000001;
+
+export const STAGED_TUNING_PERCENTAGE_COUNT = 3;
+export const STAGED_TUNING_PERCENTAGE_MIN = 0;
+export const STAGED_TUNING_PERCENTAGE_MAX = 100;
+export const MICRO_ADJUSTMENT_PERCENT_MIN = 0;
+export const MICRO_ADJUSTMENT_PERCENT_MAX = 50;
+export const DEFAULT_STAGED_TUNING_PERCENTAGES: OptimizationStagedTuningPercentages = {
+  p: [10, 15, 20],
+  i: [10, 15, 20],
+  d: [10, 15, 20]
+};
+export const DEFAULT_MICRO_ADJUSTMENT_PERCENT = 5;
+
+const clampScoreWeightPercent = (value: number): number =>
+  clamp(Number.isFinite(value) ? value : 0, 0, SCORE_WEIGHT_PERCENT_TOTAL);
+
+const roundScoreWeightPercent = (value: number): number =>
+  Number(value.toFixed(3));
+
+const sumScoreWeights = (weights: OptimizationScoreWeights): number =>
+  OPTIMIZATION_SCORE_WEIGHT_FIELDS.reduce((sum, field) => sum + weights[field], 0);
+
+const correctScoreWeightTotal = (
+  weights: OptimizationScoreWeights,
+  lockedField?: keyof OptimizationScoreWeights
+): OptimizationScoreWeights => {
+  const corrected = { ...weights };
+  const total = sumScoreWeights(corrected);
+  const residual = roundScoreWeightPercent(SCORE_WEIGHT_PERCENT_TOTAL - total);
+
+  if (Math.abs(residual) <= SCORE_WEIGHT_EPSILON) {
+    return corrected;
+  }
+
+  const targetField =
+    OPTIMIZATION_SCORE_WEIGHT_FIELDS.find((field) => {
+      if (field === lockedField) {
+        return false;
+      }
+      return residual > 0
+        ? corrected[field] < SCORE_WEIGHT_PERCENT_TOTAL
+        : corrected[field] > 0;
+    }) ?? lockedField ?? "itae";
+
+  corrected[targetField] = roundScoreWeightPercent(
+    clampScoreWeightPercent(corrected[targetField] + residual)
+  );
+
+  return corrected;
+};
+
+export const normalizeCustomOptimizationScoreWeights = (
+  weights?: Partial<OptimizationScoreWeights>
+): OptimizationScoreWeights => {
+  const sanitized = {
+    itae: clampScoreWeightPercent(weights?.itae ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.itae),
+    overshoot: clampScoreWeightPercent(
+      weights?.overshoot ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.overshoot
+    ),
+    settlingTime: clampScoreWeightPercent(
+      weights?.settlingTime ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.settlingTime
+    ),
+    steadyError: clampScoreWeightPercent(
+      weights?.steadyError ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.steadyError
+    ),
+    controlRipple: clampScoreWeightPercent(
+      weights?.controlRipple ?? DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS.controlRipple
+    )
+  };
+  const total = sumScoreWeights(sanitized);
+
+  if (total <= SCORE_WEIGHT_EPSILON) {
+    return { ...DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS };
+  }
+
+  const normalized = {
+    itae: roundScoreWeightPercent((sanitized.itae / total) * SCORE_WEIGHT_PERCENT_TOTAL),
+    overshoot: roundScoreWeightPercent(
+      (sanitized.overshoot / total) * SCORE_WEIGHT_PERCENT_TOTAL
+    ),
+    settlingTime: roundScoreWeightPercent(
+      (sanitized.settlingTime / total) * SCORE_WEIGHT_PERCENT_TOTAL
+    ),
+    steadyError: roundScoreWeightPercent(
+      (sanitized.steadyError / total) * SCORE_WEIGHT_PERCENT_TOTAL
+    ),
+    controlRipple: roundScoreWeightPercent(
+      (sanitized.controlRipple / total) * SCORE_WEIGHT_PERCENT_TOTAL
+    )
+  };
+
+  return correctScoreWeightTotal(normalized);
+};
+
+export const rebalanceCustomOptimizationScoreWeights = (
+  weights: OptimizationScoreWeights,
+  changedField: keyof OptimizationScoreWeights,
+  changedValue: number
+): OptimizationScoreWeights => {
+  const normalized = normalizeCustomOptimizationScoreWeights(weights);
+  const nextChangedValue = roundScoreWeightPercent(
+    clampScoreWeightPercent(changedValue)
+  );
+  const nextWeights = {
+    ...normalized,
+    [changedField]: nextChangedValue
+  };
+  const otherFields = OPTIMIZATION_SCORE_WEIGHT_FIELDS.filter(
+    (field) => field !== changedField
+  );
+  const targetOtherTotal = SCORE_WEIGHT_PERCENT_TOTAL - nextChangedValue;
+  const result: OptimizationScoreWeights = { ...nextWeights };
+  const activeFields = [...otherFields];
+  let lockedTotal = 0;
+
+  while (activeFields.length > 0) {
+    const activeBaseTotal = activeFields.reduce(
+      (sum, field) => sum + normalized[field],
+      0
+    );
+    const deltaPerField =
+      (targetOtherTotal - lockedTotal - activeBaseTotal) / activeFields.length;
+    const clampedFields: Array<keyof OptimizationScoreWeights> = [];
+
+    activeFields.forEach((field) => {
+      const nextValue = normalized[field] + deltaPerField;
+      if (nextValue < 0) {
+        result[field] = 0;
+        lockedTotal += result[field];
+        clampedFields.push(field);
+        return;
+      }
+      if (nextValue > SCORE_WEIGHT_PERCENT_TOTAL) {
+        result[field] = SCORE_WEIGHT_PERCENT_TOTAL;
+        lockedTotal += result[field];
+        clampedFields.push(field);
+        return;
+      }
+      result[field] = nextValue;
+    });
+
+    if (clampedFields.length === 0) {
+      break;
+    }
+
+    clampedFields.forEach((field) => {
+      const index = activeFields.indexOf(field);
+      if (index >= 0) {
+        activeFields.splice(index, 1);
+      }
+    });
+  }
+
+  const rounded = OPTIMIZATION_SCORE_WEIGHT_FIELDS.reduce(
+    (next, field) => ({
+      ...next,
+      [field]: roundScoreWeightPercent(clampScoreWeightPercent(result[field]))
+    }),
+    {} as OptimizationScoreWeights
+  );
+
+  rounded[changedField] = nextChangedValue;
+  return correctScoreWeightTotal(rounded, changedField);
+};
+
+const stagedTuningFields: Array<keyof OptimizationStagedTuningPercentages> = [
+  "p",
+  "i",
+  "d"
+];
+
+const roundTuningPercent = (value: number): number =>
+  Number(value.toFixed(3));
+
+const sanitizeTuningPercent = (value: number, fallback: number): number =>
+  roundTuningPercent(
+    clamp(
+      Number.isFinite(value) ? value : fallback,
+      STAGED_TUNING_PERCENTAGE_MIN,
+      STAGED_TUNING_PERCENTAGE_MAX
+    )
+  );
+
+const sanitizeTuningPercentList = (
+  values: unknown,
+  fallback: number[]
+): number[] => {
+  const source = Array.isArray(values) ? values : [];
+
+  return Array.from({ length: STAGED_TUNING_PERCENTAGE_COUNT }, (_, index) =>
+    sanitizeTuningPercent(Number(source[index]), fallback[index] ?? 0)
+  );
+};
+
+export const sanitizeStagedTuningPercentages = (
+  percentages?: Partial<OptimizationStagedTuningPercentages>
+): OptimizationStagedTuningPercentages => {
+  const next = {} as OptimizationStagedTuningPercentages;
+
+  for (const field of stagedTuningFields) {
+    next[field] = sanitizeTuningPercentList(
+      percentages?.[field],
+      DEFAULT_STAGED_TUNING_PERCENTAGES[field]
+    );
+  }
+
+  return next;
+};
+
+export const sanitizeMicroAdjustmentPercent = (value?: number): number =>
+  roundTuningPercent(
+    clamp(
+      Number.isFinite(value) ? value! : DEFAULT_MICRO_ADJUSTMENT_PERCENT,
+      MICRO_ADJUSTMENT_PERCENT_MIN,
+      MICRO_ADJUSTMENT_PERCENT_MAX
+    )
+  );
+
+export const expandStagedTuningPercentages = (percentages?: number[]): number[] => {
+  const [small, medium, large] = sanitizeTuningPercentList(
+    percentages,
+    DEFAULT_STAGED_TUNING_PERCENTAGES.p
+  ).sort((a, b) => a - b);
+
+  return [
+    -Number((large ?? 0).toFixed(3)),
+    -Number((medium ?? 0).toFixed(3)),
+    -Number((small ?? 0).toFixed(3)),
+    Number((small ?? 0).toFixed(3)),
+    Number((medium ?? 0).toFixed(3)),
+    Number((large ?? 0).toFixed(3))
+  ];
+};
+
+export const buildStagedTuningRatios = (percentages?: number[]): number[] =>
+  expandStagedTuningPercentages(percentages).map((percent) =>
+    Number((1 + percent / 100).toFixed(6))
+  );
 
 export const normalizeOptimizationScoreWeights = (
   weights: OptimizationScoreWeights
@@ -830,7 +1080,7 @@ export const generatePidCandidates = (
 export const generateStagedProportionalCandidates = (
   currentPid: PidValues,
   minimumPid: PidValues = { p: 0, i: 0, d: 0 },
-  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
+  ratios = buildStagedTuningRatios(DEFAULT_STAGED_TUNING_PERCENTAGES.p)
 ): PidValues[] => {
   const seen = new Set<string>();
 
@@ -857,7 +1107,7 @@ export const generateStagedProportionalCandidates = (
 export const generateStagedIntegralCandidates = (
   currentPid: PidValues,
   minimumPid: PidValues = { p: 0, i: 0, d: 0 },
-  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
+  ratios = buildStagedTuningRatios(DEFAULT_STAGED_TUNING_PERCENTAGES.i)
 ): PidValues[] => {
   const integralBase = Math.max(
     currentPid.i,
@@ -889,7 +1139,7 @@ export const generateStagedIntegralCandidates = (
 export const generateStagedDerivativeCandidates = (
   currentPid: PidValues,
   minimumPid: PidValues = { p: 0, i: 0, d: 0 },
-  ratios = [0.8, 0.85, 0.9, 1.1, 1.15, 1.2]
+  ratios = buildStagedTuningRatios(DEFAULT_STAGED_TUNING_PERCENTAGES.d)
 ): PidValues[] => {
   const derivativeBase = Math.max(
     currentPid.d,
@@ -916,6 +1166,48 @@ export const generateStagedDerivativeCandidates = (
       seen.add(key);
       return true;
     });
+};
+
+export const generateStagedMicroAdjustmentCandidates = (
+  currentPid: PidValues,
+  minimumPid: PidValues = { p: 0, i: 0, d: 0 },
+  microAdjustmentPercent = DEFAULT_MICRO_ADJUSTMENT_PERCENT
+): PidValues[] => {
+  const percent = sanitizeMicroAdjustmentPercent(microAdjustmentPercent);
+  if (percent <= 0) {
+    return [];
+  }
+
+  const ratios = [
+    Number((1 - percent / 100).toFixed(6)),
+    Number((1 + percent / 100).toFixed(6))
+  ];
+  const candidates = [
+    { ...currentPid, p: currentPid.p * ratios[0]! },
+    { ...currentPid, p: currentPid.p * ratios[1]! },
+    { ...currentPid, i: currentPid.i * ratios[0]! },
+    { ...currentPid, i: currentPid.i * ratios[1]! },
+    { ...currentPid, d: currentPid.d * ratios[0]! },
+    { ...currentPid, d: currentPid.d * ratios[1]! }
+  ].map((candidate) => ({
+    p: Number(clamp(candidate.p, minimumPid.p, 500).toFixed(3)),
+    i: Number(clamp(candidate.i, minimumPid.i, 500).toFixed(6)),
+    d: Number(clamp(candidate.d, minimumPid.d, 500).toFixed(6))
+  }));
+  const seen = new Set<string>();
+
+  return candidates.filter((candidate) => {
+    const key = `${candidate.p.toFixed(3)}:${candidate.i.toFixed(6)}:${candidate.d.toFixed(6)}`;
+    const isCurrent =
+      candidate.p === currentPid.p &&
+      candidate.i === currentPid.i &&
+      candidate.d === currentPid.d;
+    if (seen.has(key) || isCurrent) {
+      return false;
+    }
+    seen.add(key);
+    return true;
+  });
 };
 
 export const isMeaningfulImprovement = (

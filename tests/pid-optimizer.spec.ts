@@ -2,11 +2,17 @@ import { describe, expect, it } from "vitest";
 import {
   assessOptimizationCandidate,
   assessOptimizationPrefilter,
+  buildStagedTuningRatios,
   buildOptimizationTargets,
   calculateOptimizationScore,
   combinePerformanceMetrics,
   detectClosedLoopSettled,
+  DEFAULT_MICRO_ADJUSTMENT_PERCENT,
+  DEFAULT_STAGED_TUNING_PERCENTAGES,
+  DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+  expandStagedTuningPercentages,
   evaluateClosedLoopResponse,
+  generateStagedMicroAdjustmentCandidates,
   generateStagedDerivativeCandidates,
   generateStagedIntegralCandidates,
   generateStagedProportionalCandidates,
@@ -17,9 +23,17 @@ import {
   inspectClosedLoopSettling,
   isMeaningfulImprovement,
   listOptimizationStrategies,
+  normalizeCustomOptimizationScoreWeights,
+  rebalanceCustomOptimizationScoreWeights,
+  sanitizeMicroAdjustmentPercent,
+  sanitizeStagedTuningPercentages,
   validateOptimizationTarget
 } from "@shared/pid-optimizer";
-import type { OptimizationConfig, ParsedSample } from "@shared/types";
+import type {
+  OptimizationConfig,
+  OptimizationScoreWeights,
+  ParsedSample
+} from "@shared/types";
 
 const buildClosedLoopSamples = (maxTimestamp = 5_000): ParsedSample[] => {
   const deviceStepStartedAt = 1_000;
@@ -50,6 +64,13 @@ const buildClosedLoopSamples = (maxTimestamp = 5_000): ParsedSample[] => {
 
   return samples;
 };
+
+const sumScoreWeights = (weights: OptimizationScoreWeights): number =>
+  weights.itae +
+  weights.overshoot +
+  weights.settlingTime +
+  weights.steadyError +
+  weights.controlRipple;
 
 const buildTrackingSamples = (maxTimestamp = 5_000): ParsedSample[] => {
   const observationStartedAt = 1_000;
@@ -280,6 +301,107 @@ describe("pid optimizer", () => {
     ]);
   });
 
+  it("expands three staged tuning percentages into six ordered ratios", () => {
+    expect(expandStagedTuningPercentages([10, 15, 20])).toEqual([
+      -20,
+      -15,
+      -10,
+      10,
+      15,
+      20
+    ]);
+    expect(buildStagedTuningRatios([5, 12.5, 25])).toEqual([
+      0.75,
+      0.875,
+      0.95,
+      1.05,
+      1.125,
+      1.25
+    ]);
+  });
+
+  it("uses custom staged tuning percentages for proportional candidates", () => {
+    const candidates = generateStagedProportionalCandidates(
+      {
+        p: 2,
+        i: 0.18,
+        d: 0.04
+      },
+      {
+        p: 0,
+        i: 0,
+        d: 0
+      },
+      buildStagedTuningRatios([5, 12.5, 25])
+    );
+
+    expect(candidates).toHaveLength(6);
+    expect(candidates.map((candidate) => candidate.p)).toEqual([
+      1.5,
+      1.75,
+      1.9,
+      2.1,
+      2.25,
+      2.5
+    ]);
+    expect(candidates.every((candidate) => candidate.i === 0.18)).toBe(true);
+    expect(candidates.every((candidate) => candidate.d === 0.04)).toBe(true);
+  });
+
+  it("sanitizes staged tuning percentages and micro adjustment percent", () => {
+    expect(
+      sanitizeStagedTuningPercentages({
+        p: [Number.NaN, -5, 120],
+        i: [7],
+        d: undefined
+      })
+    ).toEqual({
+      p: [10, 0, 100],
+      i: [7, 15, 20],
+      d: [10, 15, 20]
+    });
+    expect(sanitizeMicroAdjustmentPercent(Number.NaN)).toBe(5);
+    expect(sanitizeMicroAdjustmentPercent(-1)).toBe(0);
+    expect(sanitizeMicroAdjustmentPercent(55)).toBe(50);
+  });
+
+  it("builds staged micro-adjustment candidates from a custom percentage", () => {
+    const defaultCandidates = generateStagedMicroAdjustmentCandidates({
+      p: 2,
+      i: 0.2,
+      d: 0.04
+    });
+    const customCandidates = generateStagedMicroAdjustmentCandidates(
+      {
+        p: 2,
+        i: 0.2,
+        d: 0.04
+      },
+      {
+        p: 0,
+        i: 0,
+        d: 0
+      },
+      12.5
+    );
+
+    expect(defaultCandidates.map((candidate) => candidate.p)).toEqual([
+      1.9,
+      2.1,
+      2,
+      2,
+      2,
+      2
+    ]);
+    expect(customCandidates).toHaveLength(6);
+    expect(customCandidates[0]?.p).toBe(1.75);
+    expect(customCandidates[1]?.p).toBe(2.25);
+    expect(customCandidates[2]?.i).toBe(0.175);
+    expect(customCandidates[3]?.i).toBe(0.225);
+    expect(customCandidates[4]?.d).toBe(0.035);
+    expect(customCandidates[5]?.d).toBe(0.045);
+  });
+
   it("builds three optimization targets around the configured center", () => {
     expect(
       buildOptimizationTargets({
@@ -296,7 +418,9 @@ describe("pid optimizer", () => {
           settlingTime: 15,
           steadyError: 10,
           controlRipple: 10
-        }
+        },
+        stagedTuningPercentages: DEFAULT_STAGED_TUNING_PERCENTAGES,
+        microAdjustmentPercent: DEFAULT_MICRO_ADJUSTMENT_PERCENT
       })
     ).toEqual([18, 24, 30]);
   });
@@ -393,6 +517,83 @@ describe("pid optimizer", () => {
         controlRipple: 0
       })
     ).toEqual(getOptimizationScoreWeights("conservative"));
+  });
+
+  it("rebalances custom score weights in equal shares while keeping 100 percent total", () => {
+    const increasedItae = rebalanceCustomOptimizationScoreWeights(
+      DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+      "itae",
+      45
+    );
+
+    expect(increasedItae).toEqual({
+      itae: 45,
+      overshoot: 27.5,
+      settlingTime: 12.5,
+      steadyError: 7.5,
+      controlRipple: 7.5
+    });
+    expect(sumScoreWeights(increasedItae)).toBeCloseTo(100, 6);
+
+    const decreasedOvershoot = rebalanceCustomOptimizationScoreWeights(
+      DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+      "overshoot",
+      20
+    );
+
+    expect(decreasedOvershoot).toEqual({
+      itae: 37.5,
+      overshoot: 20,
+      settlingTime: 17.5,
+      steadyError: 12.5,
+      controlRipple: 12.5
+    });
+    expect(sumScoreWeights(decreasedOvershoot)).toBeCloseTo(100, 6);
+  });
+
+  it("locks custom score weights at boundaries and redistributes the remainder", () => {
+    const weights = rebalanceCustomOptimizationScoreWeights(
+      DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+      "itae",
+      99
+    );
+
+    expect(weights).toEqual({
+      itae: 99,
+      overshoot: 1,
+      settlingTime: 0,
+      steadyError: 0,
+      controlRipple: 0
+    });
+    expect(sumScoreWeights(weights)).toBeCloseTo(100, 6);
+  });
+
+  it("normalizes persisted custom score percentages before using them", () => {
+    expect(
+      normalizeCustomOptimizationScoreWeights({
+        itae: 7,
+        overshoot: 3,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 0
+      })
+    ).toEqual({
+      itae: 70,
+      overshoot: 30,
+      settlingTime: 0,
+      steadyError: 0,
+      controlRipple: 0
+    });
+
+    expect(
+      normalizeCustomOptimizationScoreWeights({
+        itae: 0,
+        overshoot: 0,
+        settlingTime: 0,
+        steadyError: 0,
+        controlRipple: 0
+      })
+    ).toEqual(DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS);
   });
 
   it("lists staged tuning as the default-friendly optimization strategy", () => {
@@ -559,7 +760,9 @@ describe("pid optimizer", () => {
         settlingTime: 15,
         steadyError: 10,
         controlRipple: 10
-      }
+      },
+      stagedTuningPercentages: DEFAULT_STAGED_TUNING_PERCENTAGES,
+      microAdjustmentPercent: DEFAULT_MICRO_ADJUSTMENT_PERCENT
     };
 
     expect(validateOptimizationTarget(18, config)).toBe(

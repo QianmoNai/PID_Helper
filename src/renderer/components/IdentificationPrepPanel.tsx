@@ -5,16 +5,22 @@ import type {
   IdentificationSession,
   OptimizationConfig,
   OptimizationScoreWeights,
+  OptimizationStagedTuningPercentages,
   OptimizationSession
 } from "@shared/types";
 import {
+  MICRO_ADJUSTMENT_PERCENT_MAX,
+  MICRO_ADJUSTMENT_PERCENT_MIN,
+  STAGED_TUNING_PERCENTAGE_MAX,
+  STAGED_TUNING_PERCENTAGE_MIN,
   getOptimizationScoreProfileDescription,
   getOptimizationScoreProfileLabel,
   getOptimizationScoreWeights,
   getOptimizationStrategyDescription,
   getOptimizationStrategyLabel,
   listOptimizationScoreProfiles,
-  listOptimizationStrategies
+  listOptimizationStrategies,
+  rebalanceCustomOptimizationScoreWeights
 } from "@shared/pid-optimizer";
 import { formatFloatValue } from "@shared/float-utils";
 import { POSITION_ANGLE_MAX, POSITION_ANGLE_MIN } from "@shared/constants";
@@ -51,16 +57,51 @@ const formatPidTriplet = (pid: { p: number; i: number; d: number }): string =>
 const scoreWeightFields: Array<{
   field: keyof OptimizationScoreWeights;
   label: string;
+  description: string;
 }> = [
-  { field: "itae", label: "ITAE" },
-  { field: "overshoot", label: "超调" },
-  { field: "settlingTime", label: "调节时间" },
-  { field: "steadyError", label: "稳态误差" },
-  { field: "controlRipple", label: "控制抖动" }
+  {
+    field: "itae",
+    label: "ITAE",
+    description: "误差随时间累积的惩罚，越高越倾向于快速消除全程误差。"
+  },
+  {
+    field: "overshoot",
+    label: "超调",
+    description: "实际值超过目标值的幅度，越高越抑制冲过目标和来回摆动。"
+  },
+  {
+    field: "settlingTime",
+    label: "调节时间",
+    description: "到达并保持在目标附近所需时间，越高越偏向更快稳定。"
+  },
+  {
+    field: "steadyError",
+    label: "稳态误差",
+    description: "响应末端实际值与目标值的偏差，越高越优先消除静差。"
+  },
+  {
+    field: "controlRipple",
+    label: "控制抖动",
+    description: "控制输入或输出的波动程度，越高越偏向输出平滑、减少电机抖动。"
+  }
 ];
+
+const stagedTuningFields: Array<{
+  field: keyof OptimizationStagedTuningPercentages;
+  label: string;
+}> = [
+  { field: "p", label: "P 阶段" },
+  { field: "i", label: "I 阶段" },
+  { field: "d", label: "D 阶段" }
+];
+
+const stagedTuningPercentLabels = ["小幅", "中幅", "大幅"];
 
 const formatNormalizedWeight = (value: number): string =>
   `${Math.round(value * 100)}%`;
+
+const formatWeightPercent = (value: number): string =>
+  `${Number(value.toFixed(1)).toString()}%`;
 
 const isIncompleteNumberInput = (value: string): boolean => {
   const trimmed = value.trim();
@@ -189,17 +230,30 @@ export const IdentificationPrepPanel = ({
     "custom",
     optimization.config.customScoreWeights
   );
-  const customWeightTotal = scoreWeightFields.reduce(
-    (sum, { field }) => sum + optimization.config.customScoreWeights[field],
-    0
-  );
   const handleCustomWeightChange = (
     field: keyof OptimizationScoreWeights,
     value: number
   ): void => {
-    onSetOptimizationField("customScoreWeights", {
-      ...optimization.config.customScoreWeights,
-      [field]: value
+    onSetOptimizationField(
+      "customScoreWeights",
+      rebalanceCustomOptimizationScoreWeights(
+        optimization.config.customScoreWeights,
+        field,
+        value
+      )
+    );
+  };
+  const handleStagedTuningPercentChange = (
+    field: keyof OptimizationStagedTuningPercentages,
+    index: number,
+    value: number
+  ): void => {
+    const currentValues = optimization.config.stagedTuningPercentages[field] ?? [];
+    const nextValues = [...currentValues];
+    nextValues[index] = value;
+    onSetOptimizationField("stagedTuningPercentages", {
+      ...optimization.config.stagedTuningPercentages,
+      [field]: nextValues
     });
   };
   const applicationModeSummary =
@@ -656,44 +710,120 @@ export const IdentificationPrepPanel = ({
           </div>
 
           {optimization.config.advancedOptionsVisible ? (
-            <div className="custom-weight-panel">
-              <div className="custom-weight-heading">
-                <strong>自定义评分权重</strong>
-                <span>
-                  滑块按百分比保存，评分模板选择“自定义权重”时生效。
-                </span>
+            <>
+              <div className="custom-weight-panel">
+                <div className="custom-weight-heading">
+                  <strong>自定义评分权重</strong>
+                  <span>
+                    滑块按百分比保存，评分模板选择“自定义权重”时生效。
+                  </span>
+                </div>
+                <div className="weight-slider-grid">
+                  {scoreWeightFields.map(({ field, label }) => (
+                    <label key={field} className="weight-slider-row">
+                      <span>{label}</span>
+                      <input
+                        className="range-input"
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={0.1}
+                        value={optimization.config.customScoreWeights[field]}
+                        onChange={(event) =>
+                          handleCustomWeightChange(field, Number(event.target.value))
+                        }
+                      />
+                      <strong>
+                        {formatWeightPercent(optimization.config.customScoreWeights[field])}
+                      </strong>
+                    </label>
+                  ))}
+                </div>
+                <dl className="weight-description-list">
+                  {scoreWeightFields.map(({ field, label, description }) => (
+                    <div key={`${field}-description`}>
+                      <dt>{label}</dt>
+                      <dd>{description}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="inline-hint">
+                  合计 100%；实际评分权重：ITAE{" "}
+                  {formatNormalizedWeight(normalizedCustomScoreWeights.itae)}，超调{" "}
+                  {formatNormalizedWeight(normalizedCustomScoreWeights.overshoot)}
+                  ，调节时间{" "}
+                  {formatNormalizedWeight(normalizedCustomScoreWeights.settlingTime)}
+                  ，稳态误差{" "}
+                  {formatNormalizedWeight(normalizedCustomScoreWeights.steadyError)}
+                  ，控制抖动{" "}
+                  {formatNormalizedWeight(normalizedCustomScoreWeights.controlRipple)}。
+                </p>
               </div>
-              <div className="weight-slider-grid">
-                {scoreWeightFields.map(({ field, label }) => (
-                  <label key={field} className="weight-slider-row">
-                    <span>{label}</span>
-                    <input
-                      className="range-input"
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      value={optimization.config.customScoreWeights[field]}
-                      onChange={(event) =>
-                        handleCustomWeightChange(field, Number(event.target.value))
-                      }
-                    />
-                    <strong>{optimization.config.customScoreWeights[field]}%</strong>
-                  </label>
-                ))}
+
+              <div className="custom-weight-panel staged-tuning-panel">
+                <div className="custom-weight-heading">
+                  <strong>分阶段整定候选设置</strong>
+                  <span>
+                    仅分阶段整定生效；每个百分比会自动生成正负两组测试。
+                  </span>
+                </div>
+                <div className="staged-tuning-grid">
+                  {stagedTuningFields.map(({ field, label }) => (
+                    <div key={field} className="staged-tuning-row">
+                      <strong>{label}</strong>
+                      {stagedTuningPercentLabels.map((percentLabel, index) => (
+                        <label
+                          key={`${field}-${percentLabel}`}
+                          className="staged-percent-field"
+                        >
+                          <span>{percentLabel}</span>
+                          <input
+                            className="number-input"
+                            type="number"
+                            step={0.1}
+                            min={STAGED_TUNING_PERCENTAGE_MIN}
+                            max={STAGED_TUNING_PERCENTAGE_MAX}
+                            value={
+                              optimization.config.stagedTuningPercentages[field][index]
+                            }
+                            onChange={(event) =>
+                              handleStagedTuningPercentChange(
+                                field,
+                                index,
+                                Number(event.target.value)
+                              )
+                            }
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+                <label className="field micro-adjustment-field">
+                  <span>小范围微调变化百分比</span>
+                  <input
+                    className="number-input"
+                    type="number"
+                    step={0.1}
+                    min={MICRO_ADJUSTMENT_PERCENT_MIN}
+                    max={MICRO_ADJUSTMENT_PERCENT_MAX}
+                    value={optimization.config.microAdjustmentPercent}
+                    onChange={(event) =>
+                      onSetOptimizationField(
+                        "microAdjustmentPercent",
+                        Number(event.target.value)
+                      )
+                    }
+                  />
+                </label>
+                <p className="inline-hint">
+                  P/I/D 阶段会按 -大 / -中 / -小 / +小 / +中 / +大 的顺序生成
+                  6 个候选；小范围微调会对 P、I、D 分别生成 ±
+                  {formatWeightPercent(optimization.config.microAdjustmentPercent)}
+                  的最终细调候选。
+                </p>
               </div>
-              <p className="inline-hint">
-                原始合计 {customWeightTotal}%；自定义归一化权重：ITAE{" "}
-                {formatNormalizedWeight(normalizedCustomScoreWeights.itae)}，超调{" "}
-                {formatNormalizedWeight(normalizedCustomScoreWeights.overshoot)}
-                ，调节时间{" "}
-                {formatNormalizedWeight(normalizedCustomScoreWeights.settlingTime)}
-                ，稳态误差{" "}
-                {formatNormalizedWeight(normalizedCustomScoreWeights.steadyError)}
-                ，控制抖动{" "}
-                {formatNormalizedWeight(normalizedCustomScoreWeights.controlRipple)}。
-              </p>
-            </div>
+            </>
           ) : null}
 
           <p className="inline-hint">{optimizationHint}</p>

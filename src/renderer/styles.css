@@ -426,6 +426,62 @@ button {
   text-align: right;
 }
 
+.weight-description-list {
+  display: grid;
+  gap: 8px;
+  margin: 14px 0 0;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgba(47, 127, 109, 0.08);
+  color: #5f554b;
+}
+
+.weight-description-list div {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.weight-description-list dt {
+  font-weight: 700;
+  color: #2f7f6d;
+}
+
+.weight-description-list dd {
+  margin: 0;
+}
+
+.staged-tuning-grid {
+  display: grid;
+  gap: 12px;
+}
+
+.staged-tuning-row {
+  display: grid;
+  grid-template-columns: 96px repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: end;
+}
+
+.staged-tuning-row > strong {
+  padding-bottom: 10px;
+  color: #2f7f6d;
+}
+
+.staged-percent-field {
+  display: grid;
+  gap: 6px;
+}
+
+.staged-percent-field span,
+.micro-adjustment-field span {
+  color: #6d5f52;
+}
+
+.micro-adjustment-field {
+  margin-top: 14px;
+}
+
 .chart-empty {
   height: 100%;
   display: grid;
@@ -693,6 +749,19 @@ button {
 
   .weight-slider-row strong {
     text-align: left;
+  }
+
+  .weight-description-list div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .staged-tuning-row {
+    grid-template-columns: 1fr;
+  }
+
+  .staged-tuning-row > strong {
+    padding-bottom: 0;
   }
 }
 
