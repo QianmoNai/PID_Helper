@@ -98,11 +98,11 @@ const conservativeScoreWeights: OptimizationScoreWeights = {
 };
 
 export const DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS: OptimizationScoreWeights = {
-  itae: 35,
-  overshoot: 30,
-  settlingTime: 15,
-  steadyError: 10,
-  controlRipple: 10
+  itae: 20,
+  overshoot: 20,
+  settlingTime: 20,
+  steadyError: 20,
+  controlRipple: 20
 };
 
 export const OPTIMIZATION_SCORE_WEIGHT_FIELDS: Array<keyof OptimizationScoreWeights> = [
@@ -1353,11 +1353,13 @@ export const validateOptimizationTarget = (
   if (config.maxStepDelta <= 0) {
     return "目标值正负变化范围必须大于 0";
   }
-  if (config.swarmSize < 2) {
-    return "粒子数量至少为 2";
-  }
-  if (config.maxRounds < 1) {
-    return "最大迭代数至少为 1";
+  if (config.strategy === "pso") {
+    if (config.swarmSize < 2) {
+      return "粒子数量至少为 2";
+    }
+    if (config.maxRounds < 1) {
+      return "最大迭代数至少为 1";
+    }
   }
   return null;
 };

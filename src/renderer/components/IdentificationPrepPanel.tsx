@@ -635,38 +635,6 @@ export const IdentificationPrepPanel = ({
             </label>
 
             <label className="field">
-              <span>PSO 粒子数量</span>
-              <input
-                className="number-input"
-                type="number"
-                step="1"
-                min={2}
-                max={8}
-                value={optimization.config.swarmSize}
-                disabled={optimization.config.strategy !== "pso"}
-                onChange={(event) =>
-                  onSetOptimizationField("swarmSize", Number(event.target.value))
-                }
-              />
-            </label>
-
-            <label className="field">
-              <span>PSO 最大迭代数</span>
-              <input
-                className="number-input"
-                type="number"
-                step="1"
-                min={1}
-                max={12}
-                value={optimization.config.maxRounds}
-                disabled={optimization.config.strategy !== "pso"}
-                onChange={(event) =>
-                  onSetOptimizationField("maxRounds", Number(event.target.value))
-                }
-              />
-            </label>
-
-            <label className="field">
               <span>评分模板</span>
               <select
                 className="number-input"
@@ -685,6 +653,40 @@ export const IdentificationPrepPanel = ({
                 ))}
               </select>
             </label>
+
+            {optimization.config.strategy === "pso" ? (
+              <>
+                <label className="field">
+                  <span>PSO 粒子数量</span>
+                  <input
+                    className="number-input"
+                    type="number"
+                    step="1"
+                    min={2}
+                    max={8}
+                    value={optimization.config.swarmSize}
+                    onChange={(event) =>
+                      onSetOptimizationField("swarmSize", Number(event.target.value))
+                    }
+                  />
+                </label>
+
+                <label className="field">
+                  <span>PSO 最大迭代数</span>
+                  <input
+                    className="number-input"
+                    type="number"
+                    step="1"
+                    min={1}
+                    max={12}
+                    value={optimization.config.maxRounds}
+                    onChange={(event) =>
+                      onSetOptimizationField("maxRounds", Number(event.target.value))
+                    }
+                  />
+                </label>
+              </>
+            ) : null}
 
             <div className="field">
               <span>高级选项</span>

@@ -484,6 +484,14 @@ describe("pid optimizer", () => {
   });
 
   it("normalizes custom score weights and falls back when they are zero", () => {
+    expect(DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS).toEqual({
+      itae: 20,
+      overshoot: 20,
+      settlingTime: 20,
+      steadyError: 20,
+      controlRipple: 20
+    });
+
     expect(
       getOptimizationScoreWeights("custom", {
         itae: 35,
@@ -528,42 +536,48 @@ describe("pid optimizer", () => {
 
     expect(increasedItae).toEqual({
       itae: 45,
-      overshoot: 27.5,
-      settlingTime: 12.5,
-      steadyError: 7.5,
-      controlRipple: 7.5
+      overshoot: 13.75,
+      settlingTime: 13.75,
+      steadyError: 13.75,
+      controlRipple: 13.75
     });
     expect(sumScoreWeights(increasedItae)).toBeCloseTo(100, 6);
 
     const decreasedOvershoot = rebalanceCustomOptimizationScoreWeights(
       DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
       "overshoot",
-      20
+      10
     );
 
     expect(decreasedOvershoot).toEqual({
-      itae: 37.5,
-      overshoot: 20,
-      settlingTime: 17.5,
-      steadyError: 12.5,
-      controlRipple: 12.5
+      itae: 22.5,
+      overshoot: 10,
+      settlingTime: 22.5,
+      steadyError: 22.5,
+      controlRipple: 22.5
     });
     expect(sumScoreWeights(decreasedOvershoot)).toBeCloseTo(100, 6);
   });
 
   it("locks custom score weights at boundaries and redistributes the remainder", () => {
     const weights = rebalanceCustomOptimizationScoreWeights(
-      DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+      {
+        itae: 20,
+        overshoot: 1,
+        settlingTime: 1,
+        steadyError: 1,
+        controlRipple: 77
+      },
       "itae",
       99
     );
 
     expect(weights).toEqual({
       itae: 99,
-      overshoot: 1,
+      overshoot: 0,
       settlingTime: 0,
       steadyError: 0,
-      controlRipple: 0
+      controlRipple: 1
     });
     expect(sumScoreWeights(weights)).toBeCloseTo(100, 6);
   });
@@ -768,5 +782,32 @@ describe("pid optimizer", () => {
     expect(validateOptimizationTarget(18, config)).toBe(
       "当前目标值必须落在测试目标值的正负 10.000 范围内"
     );
+  });
+
+  it("validates PSO-only fields only when the PSO strategy is selected", () => {
+    const config: OptimizationConfig = {
+      targetSetpoint: 24,
+      maxStepDelta: 10,
+      swarmSize: 1,
+      maxRounds: 0,
+      scoreProfile: "balanced",
+      strategy: "staged",
+      advancedOptionsVisible: false,
+      customScoreWeights: DEFAULT_CUSTOM_OPTIMIZATION_SCORE_WEIGHTS,
+      stagedTuningPercentages: DEFAULT_STAGED_TUNING_PERCENTAGES,
+      microAdjustmentPercent: DEFAULT_MICRO_ADJUSTMENT_PERCENT
+    };
+
+    expect(validateOptimizationTarget(24, config)).toBeNull();
+    expect(validateOptimizationTarget(24, { ...config, strategy: "pso" })).toBe(
+      "粒子数量至少为 2"
+    );
+    expect(
+      validateOptimizationTarget(24, {
+        ...config,
+        strategy: "pso",
+        swarmSize: 2
+      })
+    ).toBe("最大迭代数至少为 1");
   });
 });
