@@ -41,10 +41,14 @@ const api = {
     ipcRenderer.invoke("settings:setOptimizationPreferences", preferences),
   setDeviceApplicationMode: (mode: ApplicationMode): Promise<CommandWriteResult> =>
     ipcRenderer.invoke("serial:setApplicationMode", mode),
-  openConnection: (config: PortConfig): Promise<ConnectionSnapshot> =>
-    ipcRenderer.invoke("serial:open", config),
+  openConnection: (
+    config: PortConfig,
+    mode: ApplicationMode
+  ): Promise<ConnectionSnapshot> =>
+    ipcRenderer.invoke("serial:open", config, mode),
   closeConnection: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:close"),
-  reconnect: (): Promise<ConnectionSnapshot> => ipcRenderer.invoke("serial:reconnect"),
+  reconnect: (mode: ApplicationMode): Promise<ConnectionSnapshot> =>
+    ipcRenderer.invoke("serial:reconnect", mode),
   getConnectionSnapshot: (): Promise<ConnectionSnapshot> =>
     ipcRenderer.invoke("serial:getSnapshot"),
   getControlSnapshot: (): Promise<ControlSnapshot> =>

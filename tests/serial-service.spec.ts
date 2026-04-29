@@ -6,7 +6,12 @@ import { SerialService } from "@main/serial-service";
 import { MOCK_PORT_PATH } from "@shared/constants";
 import { SettingsRepository } from "@main/settings-repository";
 import { detectStepSteadyState } from "@shared/pid-identification";
-import type { ParsedSample, PortConfig } from "@shared/types";
+import type {
+  ApplicationMode,
+  ConnectionSnapshot,
+  ParsedSample,
+  PortConfig
+} from "@shared/types";
 import { parseControlCommandFrame } from "@shared/control-protocol";
 import { buildAckFrame, buildTelemetryFrame } from "@shared/float-protocol";
 
@@ -16,6 +21,36 @@ const mockConfig: PortConfig = {
   dataBits: 8,
   stopBits: 1,
   parity: "none"
+};
+
+type SerialServiceTestInternals = {
+  activeSession?: {
+    config: PortConfig;
+    close(): Promise<void>;
+    write(data: Buffer): Promise<void>;
+    isOpen(): boolean;
+    applicationMode?: string;
+  };
+  handleData(chunk: Buffer): void;
+};
+
+const serviceInternals = (service: SerialService): SerialServiceTestInternals =>
+  service as unknown as SerialServiceTestInternals;
+
+const openMockConnection = async (
+  service: SerialService,
+  mode: ApplicationMode = "speed-loop"
+): Promise<ConnectionSnapshot> => {
+  const openPromise = service.openConnection(mockConfig, false, mode);
+  await vi.waitFor(() => {
+    expect(
+      service
+        .getTraceHistory()
+        .some((entry) => entry.text.includes("command: APPMODE"))
+    ).toBe(true);
+  });
+  await vi.advanceTimersByTimeAsync(260);
+  return openPromise;
 };
 
 describe("SerialService", () => {
@@ -48,7 +83,7 @@ describe("SerialService", () => {
       });
     });
 
-    const snapshot = await service.openConnection(mockConfig);
+    const snapshot = await openMockConnection(service);
     await vi.advanceTimersByTimeAsync(260);
 
     expect(snapshot.state).toBe("connected");
@@ -65,23 +100,41 @@ describe("SerialService", () => {
     await cleanupSettingsDir(settingsPath);
   });
 
+  it("syncs the requested application mode before reporting the connection writable", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath));
+
+    const snapshot = await openMockConnection(service, "position-loop");
+
+    expect(snapshot).toMatchObject({
+      state: "connected",
+      writable: true,
+      message: expect.stringContaining("位置环 PID 调节模式")
+    });
+    expect(
+      service
+        .getTraceHistory()
+        .some(
+          (entry) =>
+            entry.label === "TX 应用背景" &&
+            entry.text.includes("applicationMode: position-loop")
+        )
+    ).toBe(true);
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
   it("does not miss an ACK that arrives during the same write cycle", async () => {
     const settingsPath = await createTempSettingsPath();
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession: {
-        config: PortConfig;
-        close(): Promise<void>;
-        write(data: Buffer): Promise<void>;
-        isOpen(): boolean;
-      };
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.activeSession = {
+    internals.activeSession = {
       config: mockConfig,
       close: async () => undefined,
       write: async () => {
-        service.handleData(buildAckFrame("PID"));
+        internals.handleData(buildAckFrame("PID"));
       },
       isOpen: () => true
     };
@@ -102,22 +155,15 @@ describe("SerialService", () => {
 
   it("ignores an ACK with the wrong sequence until the matching ACK arrives", async () => {
     const settingsPath = await createTempSettingsPath();
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession: {
-        config: PortConfig;
-        close(): Promise<void>;
-        write(data: Buffer): Promise<void>;
-        isOpen(): boolean;
-      };
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.activeSession = {
+    internals.activeSession = {
       config: mockConfig,
       close: async () => undefined,
       write: async () => {
-        service.handleData(buildAckFrame("PID", true, 0, 99));
-        service.handleData(buildAckFrame("PID", true, 0, 0));
+        internals.handleData(buildAckFrame("PID", true, 0, 99));
+        internals.handleData(buildAckFrame("PID", true, 0, 0));
       },
       isOpen: () => true
     };
@@ -139,22 +185,15 @@ describe("SerialService", () => {
   it("sends PID writes with the fixed-header float32 control protocol", async () => {
     const settingsPath = await createTempSettingsPath();
     let capturedWrite: Buffer | undefined;
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession: {
-        config: PortConfig;
-        close(): Promise<void>;
-        write(data: Buffer): Promise<void>;
-        isOpen(): boolean;
-      };
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.activeSession = {
+    internals.activeSession = {
       config: mockConfig,
       close: async () => undefined,
       write: async (data: Buffer) => {
         capturedWrite = Buffer.from(data);
-        service.handleData(buildAckFrame("PID"));
+        internals.handleData(buildAckFrame("PID"));
       },
       isOpen: () => true
     };
@@ -180,22 +219,15 @@ describe("SerialService", () => {
   it("sends application mode writes with the fixed-header float32 control protocol", async () => {
     const settingsPath = await createTempSettingsPath();
     let capturedWrite: Buffer | undefined;
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession: {
-        config: PortConfig;
-        close(): Promise<void>;
-        write(data: Buffer): Promise<void>;
-        isOpen(): boolean;
-      };
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.activeSession = {
+    internals.activeSession = {
       config: mockConfig,
       close: async () => undefined,
       write: async (data: Buffer) => {
         capturedWrite = Buffer.from(data);
-        service.handleData(buildAckFrame("APPMODE", true, 1, 0));
+        internals.handleData(buildAckFrame("APPMODE", true, 1, 0));
       },
       isOpen: () => true
     };
@@ -219,12 +251,11 @@ describe("SerialService", () => {
 
   it("stores parsed RX traces as feedback data and response data", async () => {
     const settingsPath = await createTempSettingsPath();
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.handleData(buildTelemetryFrame([1234, 11.75, 12.5, 0.375, 0.75, 1.2, 0.35, 0.08]));
-    service.handleData(buildAckFrame("MODE", true, 1, 3));
+    internals.handleData(buildTelemetryFrame([1234, 11.75, 12.5, 0.375, 0.75, 1.2, 0.35, 0.08]));
+    internals.handleData(buildAckFrame("MODE", true, 1, 3));
 
     const history = service.getTraceHistory();
     expect(history[0]).toMatchObject({
@@ -246,21 +277,14 @@ describe("SerialService", () => {
 
   it("stores parsed TX traces instead of escaped command bytes", async () => {
     const settingsPath = await createTempSettingsPath();
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession: {
-        config: PortConfig;
-        close(): Promise<void>;
-        write(data: Buffer): Promise<void>;
-        isOpen(): boolean;
-      };
-      handleData(chunk: Buffer): void;
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    service.activeSession = {
+    internals.activeSession = {
       config: mockConfig,
       close: async () => undefined,
       write: async () => {
-        service.handleData(buildAckFrame("PID", true, 0, 0));
+        internals.handleData(buildAckFrame("PID", true, 0, 0));
       },
       isOpen: () => true
     };
@@ -293,7 +317,7 @@ describe("SerialService", () => {
       samples.push(sample);
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     await vi.advanceTimersByTimeAsync(260);
 
     const writePromise = service.writePid({
@@ -334,7 +358,7 @@ describe("SerialService", () => {
       });
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     const openPromise = service.setControlMode("open");
     await vi.advanceTimersByTimeAsync(250);
     await expect(openPromise).resolves.toMatchObject({
@@ -368,13 +392,10 @@ describe("SerialService", () => {
 
   it("acknowledges application mode changes in the mock device", async () => {
     const settingsPath = await createTempSettingsPath();
-    const service = new SerialService(new SettingsRepository(settingsPath)) as SerialService & {
-      activeSession?: {
-        applicationMode?: string;
-      };
-    };
+    const service = new SerialService(new SettingsRepository(settingsPath));
+    const internals = serviceInternals(service);
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
 
     const modePromise = service.setApplicationMode("position-loop");
     await vi.advanceTimersByTimeAsync(260);
@@ -383,7 +404,7 @@ describe("SerialService", () => {
       message: "设备已切换到位置环 PID 调节模式"
     });
 
-    expect(service.activeSession?.applicationMode).toBe("position-loop");
+    expect(internals.activeSession?.applicationMode).toBe("position-loop");
 
     const history = service.getTraceHistory();
     expect(history.some((entry) => entry.text.includes("command: APPMODE"))).toBe(true);
@@ -402,7 +423,7 @@ describe("SerialService", () => {
       samples.push(sample);
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     await vi.advanceTimersByTimeAsync(260);
 
     const setpointPromise = service.setSetpoint(24);
@@ -419,6 +440,26 @@ describe("SerialService", () => {
     await cleanupSettingsDir(settingsPath);
   });
 
+  it("rejects out-of-range position-loop setpoints", async () => {
+    const settingsPath = await createTempSettingsPath();
+    const service = new SerialService(new SettingsRepository(settingsPath));
+
+    await openMockConnection(service);
+    const modePromise = service.setApplicationMode("position-loop");
+    await vi.advanceTimersByTimeAsync(260);
+    await expect(modePromise).resolves.toMatchObject({
+      ok: true,
+      message: "设备已切换到位置环 PID 调节模式"
+    });
+
+    await expect(service.setSetpoint(181)).rejects.toThrow(
+      "位置环目标角度必须在 -180° ~ 180° 范围内"
+    );
+
+    await service.closeConnection();
+    await cleanupSettingsDir(settingsPath);
+  });
+
   it("can overshoot the target in closed loop when the PID is more aggressive", async () => {
     const settingsPath = await createTempSettingsPath();
     const service = new SerialService(new SettingsRepository(settingsPath));
@@ -428,7 +469,7 @@ describe("SerialService", () => {
       samples.push(sample);
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     await vi.advanceTimersByTimeAsync(260);
 
     const pidPromise = service.writePid({
@@ -464,7 +505,7 @@ describe("SerialService", () => {
       samples.push(sample);
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     await vi.advanceTimersByTimeAsync(260);
 
     const targetSetpoint = 24;
@@ -497,7 +538,7 @@ describe("SerialService", () => {
       samples.push(sample);
     });
 
-    await service.openConnection(mockConfig);
+    await openMockConnection(service);
     const openPromise = service.setControlMode("open");
     await vi.advanceTimersByTimeAsync(250);
     await openPromise;

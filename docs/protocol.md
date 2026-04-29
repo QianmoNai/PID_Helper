@@ -262,6 +262,7 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 说明：
 
 - `setpoint` 直接按 `float32 little-endian` 下发
+- 位置环模式下 `setpoint` 表示角度，合法范围为 `-180.0 ~ 180.0`
 
 ## 4.6 应用背景切换
 

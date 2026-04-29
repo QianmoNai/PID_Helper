@@ -6,6 +6,7 @@ import type {
   PidValues
 } from "@shared/types";
 import { formatFloatValue, normalizeFloatValue } from "@shared/float-utils";
+import { POSITION_ANGLE_MAX, POSITION_ANGLE_MIN } from "@shared/constants";
 
 interface PidEditorProps {
   applicationMode: ApplicationMode;
@@ -35,6 +36,31 @@ const sliderBoundsFor = (value: number): { min: number; max: number } => {
   };
 };
 
+const clampPositionAngle = (value: number): number =>
+  Number.isFinite(value)
+    ? Math.min(POSITION_ANGLE_MAX, Math.max(POSITION_ANGLE_MIN, value))
+    : 0;
+
+const formatSetpointDraft = (value: number): string =>
+  Number.isFinite(value) ? formatFloatValue(value) : "";
+
+const parseSetpointDraft = (value: string): number | undefined => {
+  const trimmed = value.trim();
+  if (
+    trimmed === "" ||
+    trimmed === "-" ||
+    trimmed === "+" ||
+    trimmed === "." ||
+    trimmed === "-." ||
+    trimmed === "+."
+  ) {
+    return undefined;
+  }
+
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+};
+
 export const PidEditor = ({
   applicationMode,
   session,
@@ -47,10 +73,13 @@ export const PidEditor = ({
   onSendSetpoint,
   onSend
 }: PidEditorProps) => {
-  const [draftSetpoint, setDraftSetpoint] = useState(latestSetpoint ?? 0);
+  const [draftSetpoint, setDraftSetpoint] = useState(() =>
+    formatSetpointDraft(latestSetpoint ?? 0)
+  );
   const [setpointSending, setSetpointSending] = useState(false);
   const pidInputStep = "0.000001";
-  const setpointLabel = applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标值 SP";
+  const isPositionLoop = applicationMode === "position-loop";
+  const setpointLabel = applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标角度 SP (°)";
   const setpointControlLabel =
     applicationMode === "speed-loop" ? "速度目标控制" : "位置目标控制";
   const setpointControlState =
@@ -70,9 +99,31 @@ export const PidEditor = ({
 
   useEffect(() => {
     if (typeof latestSetpoint === "number" && Number.isFinite(latestSetpoint)) {
-      setDraftSetpoint(latestSetpoint);
+      setDraftSetpoint(
+        formatSetpointDraft(
+          isPositionLoop ? clampPositionAngle(latestSetpoint) : latestSetpoint
+        )
+      );
     }
-  }, [latestSetpoint]);
+  }, [isPositionLoop, latestSetpoint]);
+
+  useEffect(() => {
+    if (isPositionLoop) {
+      setDraftSetpoint((value) => {
+        const parsed = parseSetpointDraft(value);
+        return parsed === undefined
+          ? value
+          : formatSetpointDraft(clampPositionAngle(parsed));
+      });
+    }
+  }, [isPositionLoop]);
+
+  const parsedDraftSetpoint = parseSetpointDraft(draftSetpoint);
+  const setpointInRange =
+    parsedDraftSetpoint !== undefined &&
+    (!isPositionLoop ||
+      (parsedDraftSetpoint >= POSITION_ANGLE_MIN &&
+        parsedDraftSetpoint <= POSITION_ANGLE_MAX));
 
   return (
     <section className="panel pid-panel">
@@ -150,8 +201,21 @@ export const PidEditor = ({
             className="number-input"
             type="number"
             step="0.1"
+            min={isPositionLoop ? POSITION_ANGLE_MIN : undefined}
+            max={isPositionLoop ? POSITION_ANGLE_MAX : undefined}
             value={draftSetpoint}
-            onChange={(event) => setDraftSetpoint(Number(event.target.value))}
+            onChange={(event) => setDraftSetpoint(event.target.value)}
+            onBlur={() => {
+              const parsed = parseSetpointDraft(draftSetpoint);
+              if (parsed === undefined) {
+                setDraftSetpoint(formatSetpointDraft(latestSetpoint ?? 0));
+                return;
+              }
+              if (!isPositionLoop) {
+                return;
+              }
+              setDraftSetpoint(formatSetpointDraft(clampPositionAngle(parsed)));
+            }}
           />
         </label>
         <label className="field">
@@ -188,12 +252,18 @@ export const PidEditor = ({
         <button
           className="secondary-button"
           onClick={() => {
+            const value = parseSetpointDraft(draftSetpoint);
+            if (value === undefined) {
+              return;
+            }
             setSetpointSending(true);
-            void onSendSetpoint(draftSetpoint).finally(() => {
+            void onSendSetpoint(value).finally(() => {
               setSetpointSending(false);
             });
           }}
-          disabled={!connected || controlMode !== "closed" || setpointSending}
+          disabled={
+            !connected || controlMode !== "closed" || setpointSending || !setpointInRange
+          }
         >
           {setpointSending ? setpointSendingLabel : setpointButtonLabel}
         </button>

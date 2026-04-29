@@ -103,17 +103,66 @@ describe("application mode state flow", () => {
 
     await useSessionStore.getState().openConnection();
 
-    expect(pidApi.openConnection).toHaveBeenCalledWith(mockConfig);
-    expect(pidApi.setDeviceApplicationMode).toHaveBeenCalledWith("position-loop");
+    expect(pidApi.openConnection).toHaveBeenCalledWith(mockConfig, "position-loop");
+    expect(pidApi.setDeviceApplicationMode).not.toHaveBeenCalled();
     expect(useSessionStore.getState().connection).toEqual(connectedConnection);
   });
 
-  it("keeps the connection when automatic mode sync fails", async () => {
-    pidApi.setDeviceApplicationMode.mockRejectedValueOnce(new Error("设备拒绝执行 APPMODE 命令"));
+  it("passes the current mode when reconnecting", async () => {
+    useSessionStore.setState({
+      applicationMode: "position-loop",
+      connection: {
+        state: "failed",
+        message: "串口已断开",
+        writable: false,
+        config: mockConfig
+      }
+    });
+
+    await useSessionStore.getState().reconnect();
+
+    expect(pidApi.reconnect).toHaveBeenCalledWith("position-loop");
+    expect(pidApi.setDeviceApplicationMode).not.toHaveBeenCalled();
+    expect(useSessionStore.getState().connection).toEqual(connectedConnection);
+  });
+
+  it("surfaces the connection failure when automatic mode sync fails", async () => {
+    const failedConnection: ConnectionSnapshot = {
+      state: "failed",
+      message: "串口已打开，但应用背景同步失败：设备拒绝执行 APPMODE 命令",
+      writable: false,
+      config: mockConfig
+    };
+    pidApi.openConnection.mockResolvedValueOnce(failedConnection);
 
     await useSessionStore.getState().openConnection();
 
-    expect(useSessionStore.getState().connection).toEqual(connectedConnection);
+    expect(pidApi.openConnection).toHaveBeenCalledWith(mockConfig, "speed-loop");
+    expect(useSessionStore.getState().connection).toEqual(failedConnection);
     expect(useSessionStore.getState().statusHint).toContain("应用背景同步失败");
+  });
+
+  it("blocks auto identification in position-loop mode", async () => {
+    useSessionStore.setState({
+      applicationMode: "position-loop",
+      connection: connectedConnection,
+      statusHint: ""
+    });
+
+    await useSessionStore.getState().runAutoIdentification();
+
+    expect(useSessionStore.getState().identification).toMatchObject({
+      status: "failed",
+      message: "位置环背景下不启用自动辨识，请使用阶跃响应测试或闭环自动优化"
+    });
+    expect(useSessionStore.getState().statusHint).toBe(
+      "位置环背景下不启用自动辨识，请使用阶跃响应测试或闭环自动优化"
+    );
+    expect(pidApi.writeLog).toHaveBeenCalledWith(
+      "warn",
+      "renderer.identification",
+      "位置环背景下不启用自动辨识，请使用阶跃响应测试或闭环自动优化",
+      undefined
+    );
   });
 });

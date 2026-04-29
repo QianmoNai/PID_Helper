@@ -90,6 +90,7 @@ AA 55 04 seq setpoint 0.0 0.0 sum
 - 仅在闭环模式下执行
 - 收到后立即切换目标值
 - `setpoint` 按 `float32 little-endian` 读取
+- 位置环模式下 `setpoint` 表示角度，合法范围为 `-180.0 ~ 180.0`
 - 返回 `ACK(SP)`
 
 ### 2.5 应用背景

@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type {
   ApplicationMode,
   ControlMode,
@@ -16,6 +17,7 @@ import {
   listOptimizationStrategies
 } from "@shared/pid-optimizer";
 import { formatFloatValue } from "@shared/float-utils";
+import { POSITION_ANGLE_MAX, POSITION_ANGLE_MIN } from "@shared/constants";
 
 interface IdentificationPrepPanelProps {
   applicationMode: ApplicationMode;
@@ -60,6 +62,92 @@ const scoreWeightFields: Array<{
 const formatNormalizedWeight = (value: number): string =>
   `${Math.round(value * 100)}%`;
 
+const isIncompleteNumberInput = (value: string): boolean => {
+  const trimmed = value.trim();
+  return (
+    trimmed === "" ||
+    trimmed === "-" ||
+    trimmed === "+" ||
+    trimmed === "." ||
+    trimmed === "-." ||
+    trimmed === "+."
+  );
+};
+
+const formatNumberInputValue = (value: number): string =>
+  Number.isFinite(value) ? formatFloatValue(value) : "";
+
+interface DraftNumberInputProps {
+  value: number;
+  step: string;
+  min?: number;
+  max?: number;
+  onCommit(value: number): void;
+}
+
+const DraftNumberInput = ({
+  value,
+  step,
+  min,
+  max,
+  onCommit
+}: DraftNumberInputProps) => {
+  const [draftValue, setDraftValue] = useState(() => formatNumberInputValue(value));
+  const lastValueRef = useRef(value);
+
+  useEffect(() => {
+    if (lastValueRef.current !== value) {
+      lastValueRef.current = value;
+      setDraftValue(formatNumberInputValue(value));
+    }
+  }, [value]);
+
+  const commitDraft = (nextDraft: string, clamp = false): void => {
+    setDraftValue(nextDraft);
+    if (isIncompleteNumberInput(nextDraft)) {
+      if (clamp) {
+        setDraftValue(formatNumberInputValue(value));
+      }
+      return;
+    }
+
+    const parsed = Number(nextDraft);
+    if (!Number.isFinite(parsed)) {
+      if (clamp) {
+        setDraftValue(formatNumberInputValue(value));
+      }
+      return;
+    }
+
+    const nextValue = clamp
+      ? Math.min(max ?? Infinity, Math.max(min ?? -Infinity, parsed))
+      : parsed;
+    onCommit(nextValue);
+    if (clamp && nextValue !== parsed) {
+      setDraftValue(formatNumberInputValue(nextValue));
+    }
+  };
+
+  return (
+    <input
+      className="number-input"
+      type="number"
+      step={step}
+      min={min}
+      max={max}
+      value={draftValue}
+      onChange={(event) => commitDraft(event.target.value)}
+      onBlur={() => commitDraft(draftValue, true)}
+    />
+  );
+};
+
+const maxPositionStepDelta = (targetSetpoint: number): number =>
+  Math.max(
+    0,
+    Math.min(targetSetpoint - POSITION_ANGLE_MIN, POSITION_ANGLE_MAX - targetSetpoint)
+  );
+
 export const IdentificationPrepPanel = ({
   applicationMode,
   connected,
@@ -93,6 +181,10 @@ export const IdentificationPrepPanel = ({
     optimization.config.scoreProfile,
     optimization.config.customScoreWeights
   );
+  const isPositionLoop = applicationMode === "position-loop";
+  const positionStepDeltaMax = maxPositionStepDelta(
+    optimization.config.targetSetpoint
+  );
   const normalizedCustomScoreWeights = getOptimizationScoreWeights(
     "custom",
     optimization.config.customScoreWeights
@@ -111,23 +203,19 @@ export const IdentificationPrepPanel = ({
     });
   };
   const applicationModeSummary =
-    applicationMode === "speed-loop"
-      ? "当前所有自动辨识和闭环自动优化，都按单回路速度环调节语境展示。"
-      : "当前界面已切换为位置环调节背景，便于按位置目标、位置响应来组织联调。";
+    "当前所有自动辨识和闭环自动优化，都按单回路速度环调节语境展示。";
   const identificationHint =
-    applicationMode === "speed-loop"
-      ? "一键自动辨识会按速度环分阶段执行：先用纯 P 找到合适的 P，再让 I 从 0 开始小步增加，最后让 D 从 0 开始细调，三段都只围绕当前速度目标 SP 做轻量观测。"
-      : "当前已切换到位置环背景。现有自动辨识与闭环自动优化仍复用单回路阶跃辨识与跟踪评分流程，可作为位置环联调参考，但不等同于串级位置环专用辨识。";
+    "一键自动辨识会按速度环分阶段执行：先用纯 P 找到合适的 P，再让 I 从 0 开始小步增加，最后让 D 从 0 开始细调，三段都只围绕当前速度目标 SP 做轻量观测。";
   const optimizationHint =
     applicationMode === "speed-loop"
       ? "速度目标值 SP 表示自动优化时重点考察的中心目标值；目标值正负变化范围表示会围绕该中心目标值向下、向上各偏移多少，形成三位置测试点。阶跃响应测试会按 SP -> 负偏位置 -> 目标位置 -> 正偏位置 -> 目标位置 的四段路径执行。"
-      : "位置目标值 SP 表示自动优化时重点考察的中心目标值；目标值正负变化范围表示围绕该中心位置向下、向上各偏移多少，形成三位置测试点。阶跃响应测试会按 SP -> 负偏位置 -> 目标位置 -> 正偏位置 -> 目标位置 的四段路径执行。";
+      : `位置目标角度 SP 表示自动优化时重点考察的中心角度，允许范围为 ${POSITION_ANGLE_MIN}° ~ ${POSITION_ANGLE_MAX}°；角度正负变化范围会围绕该中心位置形成三位置测试点，所有测试点都会限制在该角度范围内。`;
   const optimizationTitle =
     applicationMode === "speed-loop" ? "速度环闭环自动优化" : "位置环闭环自动优化";
   const targetSetpointLabel =
-    applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标值 SP";
+    applicationMode === "speed-loop" ? "速度目标值 SP" : "位置目标角度 SP (°)";
   const targetRangeLabel =
-    applicationMode === "speed-loop" ? "目标值正负变化范围" : "位置目标正负变化范围";
+    applicationMode === "speed-loop" ? "目标值正负变化范围" : "位置角度正负变化范围 (°)";
   const baselineLabel = applicationMode === "speed-loop" ? "基线 SP" : "基线位置 SP";
   const optimizeButtonLabel =
     applicationMode === "speed-loop" ? "速度环自动优化" : "位置环自动优化";
@@ -162,167 +250,165 @@ export const IdentificationPrepPanel = ({
         : "等待执行闭环自动优化。";
   const identificationCaptureSeconds = autoIdentificationCaptureMs / 1000;
   const identificationCaptureHint =
-    applicationMode === "speed-loop"
-      ? `速度环自动辨识会使用这里设置的速度目标 SP；采样时长会作为每个阶段单次观测的参考上限，流程按 P -> I -> D 执行。`
-      : `自动辨识会固定采样 ${identificationCaptureSeconds.toFixed(1)} 秒后计算位置环 PID 初值；若质量提示未完全稳定，可以适当延长采样时长。`;
+    "速度环自动辨识会使用这里设置的速度目标 SP；采样时长会作为每个阶段单次观测的参考上限，流程按 P -> I -> D 执行。";
 
   return (
     <section className="panel identification-panel">
-      <div className="panel-heading">
-        <div>
-          <p className="eyebrow">Identification Prep</p>
-          <h2>自动辨识</h2>
-        </div>
-        <div className={`send-pill status-${identification.status === "failed" ? "failed" : identification.status === "running" || identification.status === "preparing" || identification.status === "analyzing" ? "sending" : "success"}`}>
-          {identification.status.toUpperCase()}
-        </div>
-      </div>
-
-      <div className="identification-grid">
-        <div className="metric-card">
-          <span>辨识状态</span>
-          <strong>{identification.status}</strong>
-        </div>
-        <div className="metric-card">
-          <span>辨识采样时长</span>
-          <strong>{identificationCaptureSeconds.toFixed(1)}s</strong>
-        </div>
-      </div>
-
-      <p className="inline-hint">{applicationModeSummary}</p>
-
-      <div className="identification-fields">
-        <label className="field">
-          <span>{targetSetpointLabel}</span>
-          <input
-            className="number-input"
-            type="number"
-            step="0.1"
-            value={optimization.config.targetSetpoint}
-            onChange={(event) =>
-              onSetOptimizationField("targetSetpoint", Number(event.target.value))
-            }
-          />
-        </label>
-
-        <label className="field">
-          <span>自动辨识采样时长（秒）</span>
-          <input
-            className="number-input"
-            type="number"
-            step="0.5"
-            min={1.5}
-            max={30}
-            value={identificationCaptureSeconds}
-            onChange={(event) =>
-              onSetAutoIdentificationCaptureMs(Number(event.target.value) * 1000)
-            }
-          />
-        </label>
-      </div>
-
-      <p className="inline-hint">{identificationHint}</p>
-      <p className="inline-hint">{identificationCaptureHint}</p>
-
-      {identification.result ? (
-        <div className="identification-grid">
-          <div className="metric-card">
-            <span>建议 P / I / D</span>
-            <strong>{formatPidTriplet(identification.result.recommendedPid)}</strong>
+      {!isPositionLoop ? (
+        <>
+          <div className="panel-heading">
+            <div>
+              <p className="eyebrow">Identification Prep</p>
+              <h2>自动辨识</h2>
+            </div>
+            <div className={`send-pill status-${identification.status === "failed" ? "failed" : identification.status === "running" || identification.status === "preparing" || identification.status === "analyzing" ? "sending" : "success"}`}>
+              {identification.status.toUpperCase()}
+            </div>
           </div>
-          {identification.result.pureP ? (
-            <>
+
+          <div className="identification-grid">
+            <div className="metric-card">
+              <span>辨识状态</span>
+              <strong>{identification.status}</strong>
+            </div>
+            <div className="metric-card">
+              <span>辨识采样时长</span>
+              <strong>{identificationCaptureSeconds.toFixed(1)}s</strong>
+            </div>
+          </div>
+
+          <p className="inline-hint">{applicationModeSummary}</p>
+
+          <div className="identification-fields">
+            <label className="field">
+              <span>{targetSetpointLabel}</span>
+              <DraftNumberInput
+                step="0.1"
+                value={optimization.config.targetSetpoint}
+                onCommit={(value) => onSetOptimizationField("targetSetpoint", value)}
+              />
+            </label>
+
+            <label className="field">
+              <span>自动辨识采样时长（秒）</span>
+              <input
+                className="number-input"
+                type="number"
+                step="0.5"
+                min={1.5}
+                max={30}
+                value={identificationCaptureSeconds}
+                onChange={(event) =>
+                  onSetAutoIdentificationCaptureMs(Number(event.target.value) * 1000)
+                }
+              />
+            </label>
+          </div>
+
+          <p className="inline-hint">{identificationHint}</p>
+          <p className="inline-hint">{identificationCaptureHint}</p>
+
+          {identification.result ? (
+            <div className="identification-grid">
               <div className="metric-card">
-                <span>目标 SP</span>
-                <strong>{formatFloatValue(identification.result.pureP.targetSetpoint)}</strong>
+                <span>建议 P / I / D</span>
+                <strong>{formatPidTriplet(identification.result.recommendedPid)}</strong>
               </div>
-              <div className="metric-card">
-                <span>纯 P 静差</span>
-                <strong>
-                  {identification.result.pureP.steadyErrorPercent.toFixed(1)}%
-                </strong>
-              </div>
-              <div className="metric-card">
-                <span>稳态实际值</span>
-                <strong>{formatFloatValue(identification.result.pureP.steadyActual)}</strong>
-              </div>
-              <div className="metric-card">
-                <span>纯 P / 测试次数</span>
-                <strong>
-                  {formatFloatValue(identification.result.pureP.selectedP)} /{" "}
-                  {identification.result.pureP.trialCount}
-                </strong>
-              </div>
-              {identification.result.stagedSpeedLoop ? (
+              {identification.result.pureP ? (
                 <>
                   <div className="metric-card">
-                    <span>I 阶段 / 静差</span>
+                    <span>目标 SP</span>
+                    <strong>{formatFloatValue(identification.result.pureP.targetSetpoint)}</strong>
+                  </div>
+                  <div className="metric-card">
+                    <span>纯 P 静差</span>
                     <strong>
-                      {formatFloatValue(identification.result.stagedSpeedLoop.iStage.selectedI)} /{" "}
-                      {identification.result.stagedSpeedLoop.iStage.steadyErrorPercent.toFixed(1)}%
+                      {identification.result.pureP.steadyErrorPercent.toFixed(1)}%
                     </strong>
                   </div>
                   <div className="metric-card">
-                    <span>D 阶段 / 超调</span>
-                    <strong>
-                      {formatFloatValue(identification.result.stagedSpeedLoop.dStage.selectedD)} /{" "}
-                      {identification.result.stagedSpeedLoop.dStage.overshootPercent.toFixed(1)}%
-                    </strong>
+                    <span>稳态实际值</span>
+                    <strong>{formatFloatValue(identification.result.pureP.steadyActual)}</strong>
                   </div>
                   <div className="metric-card">
-                    <span>总测试次数</span>
-                    <strong>{identification.result.stagedSpeedLoop.totalTrialCount}</strong>
+                    <span>纯 P / 测试次数</span>
+                    <strong>
+                      {formatFloatValue(identification.result.pureP.selectedP)} /{" "}
+                      {identification.result.pureP.trialCount}
+                    </strong>
+                  </div>
+                  {identification.result.stagedSpeedLoop ? (
+                    <>
+                      <div className="metric-card">
+                        <span>I 阶段 / 静差</span>
+                        <strong>
+                          {formatFloatValue(identification.result.stagedSpeedLoop.iStage.selectedI)} /{" "}
+                          {identification.result.stagedSpeedLoop.iStage.steadyErrorPercent.toFixed(1)}%
+                        </strong>
+                      </div>
+                      <div className="metric-card">
+                        <span>D 阶段 / 超调</span>
+                        <strong>
+                          {formatFloatValue(identification.result.stagedSpeedLoop.dStage.selectedD)} /{" "}
+                          {identification.result.stagedSpeedLoop.dStage.overshootPercent.toFixed(1)}%
+                        </strong>
+                      </div>
+                      <div className="metric-card">
+                        <span>总测试次数</span>
+                        <strong>{identification.result.stagedSpeedLoop.totalTrialCount}</strong>
+                      </div>
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <>
+                  <div className="metric-card">
+                    <span>阶跃输出</span>
+                    <strong>{identification.result.stepOutput.toFixed(3)}</strong>
+                  </div>
+                  <div className="metric-card">
+                    <span>过程增益 K</span>
+                    <strong>{identification.result.processGain.toFixed(3)}</strong>
+                  </div>
+                  <div className="metric-card">
+                    <span>L / T</span>
+                    <strong>
+                      {identification.result.deadTimeMs}ms /{" "}
+                      {identification.result.timeConstantMs}ms
+                    </strong>
                   </div>
                 </>
+              )}
+              {identification.quality ? (
+                <div className="metric-card">
+                  <span>采样质量</span>
+                  <strong>{identification.quality.steady ? "已稳定" : "未完全稳定"}</strong>
+                  <span>{identification.quality.message}</span>
+                </div>
               ) : null}
-            </>
-          ) : (
-            <>
-              <div className="metric-card">
-                <span>阶跃输出</span>
-                <strong>{identification.result.stepOutput.toFixed(3)}</strong>
-              </div>
-              <div className="metric-card">
-                <span>过程增益 K</span>
-                <strong>{identification.result.processGain.toFixed(3)}</strong>
-              </div>
-              <div className="metric-card">
-                <span>L / T</span>
-                <strong>
-                  {identification.result.deadTimeMs}ms /{" "}
-                  {identification.result.timeConstantMs}ms
-                </strong>
-              </div>
-            </>
-          )}
-          {identification.quality ? (
-            <div className="metric-card">
-              <span>采样质量</span>
-              <strong>{identification.quality.steady ? "已稳定" : "未完全稳定"}</strong>
-              <span>{identification.quality.message}</span>
             </div>
           ) : null}
-        </div>
-      ) : null}
 
-      <div className="button-row">
-        <button
-          className="primary-button"
-          onClick={() => void onRunAutoIdentification()}
-          disabled={
-            !connected ||
-            identification.status === "preparing" ||
-            identification.status === "running" ||
-            identification.status === "analyzing"
-          }
-        >
-          {identification.status === "preparing" ||
-          identification.status === "running" ||
-          identification.status === "analyzing"
-            ? "辨识中..."
-            : "一键自动辨识"}
-        </button>
-      </div>
+          <div className="button-row">
+            <button
+              className="primary-button"
+              onClick={() => void onRunAutoIdentification()}
+              disabled={
+                !connected ||
+                identification.status === "preparing" ||
+                identification.status === "running" ||
+                identification.status === "analyzing"
+              }
+            >
+              {identification.status === "preparing" ||
+              identification.status === "running" ||
+              identification.status === "analyzing"
+                ? "辨识中..."
+                : "一键自动辨识"}
+            </button>
+          </div>
+        </>
+      ) : null}
 
       <div className="optimization-panel">
         <div className="workflow-subpanel">
@@ -411,28 +497,23 @@ export const IdentificationPrepPanel = ({
           <div className="field-grid optimization-grid">
             <label className="field">
               <span>{targetSetpointLabel}</span>
-              <input
-                className="number-input"
-                type="number"
+              <DraftNumberInput
                 step="0.1"
+                min={isPositionLoop ? POSITION_ANGLE_MIN : undefined}
+                max={isPositionLoop ? POSITION_ANGLE_MAX : undefined}
                 value={optimization.config.targetSetpoint}
-                onChange={(event) =>
-                  onSetOptimizationField("targetSetpoint", Number(event.target.value))
-                }
+                onCommit={(value) => onSetOptimizationField("targetSetpoint", value)}
               />
             </label>
 
             <label className="field">
               <span>{targetRangeLabel}</span>
-              <input
-                className="number-input"
-                type="number"
+              <DraftNumberInput
                 step="0.1"
                 min={0.1}
+                max={isPositionLoop ? positionStepDeltaMax : undefined}
                 value={optimization.config.maxStepDelta}
-                onChange={(event) =>
-                  onSetOptimizationField("maxStepDelta", Number(event.target.value))
-                }
+                onCommit={(value) => onSetOptimizationField("maxStepDelta", value)}
               />
             </label>
           </div>

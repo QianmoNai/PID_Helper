@@ -281,11 +281,13 @@ const registerIpcHandlers = (): void => {
   ipcMain.handle("serial:getSnapshot", async () => serialService.getConnectionSnapshot());
   ipcMain.handle("serial:getControlSnapshot", async () => serialService.getControlSnapshot());
   ipcMain.handle("serial:getTraceHistory", async () => serialService.getTraceHistory());
-  ipcMain.handle("serial:open", async (_event, config: PortConfig) =>
-    serialService.openConnection(config)
+  ipcMain.handle("serial:open", async (_event, config: PortConfig, mode: ApplicationMode) =>
+    serialService.openConnection(config, false, mode)
   );
   ipcMain.handle("serial:close", async () => serialService.closeConnection());
-  ipcMain.handle("serial:reconnect", async () => serialService.reconnect());
+  ipcMain.handle("serial:reconnect", async (_event, mode: ApplicationMode) =>
+    serialService.reconnect(mode)
+  );
   ipcMain.handle("serial:writePid", async (_event, pid: PidValues) => serialService.writePid(pid));
   ipcMain.handle("serial:setApplicationMode", async (_event, mode: ApplicationMode) =>
     serialService.setApplicationMode(mode)

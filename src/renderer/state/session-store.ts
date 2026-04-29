@@ -817,6 +817,21 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
 
   async runAutoIdentification() {
     const state = get();
+    if (state.applicationMode === "position-loop") {
+      const message =
+        "位置环背景下不启用自动辨识，请使用阶跃响应测试或闭环自动优化";
+      writeLog("warn", "renderer.identification", message);
+      set({
+        identification: {
+          status: "failed",
+          message,
+          updatedAt: Date.now()
+        },
+        statusHint: message
+      });
+      return;
+    }
+
     if (!state.connection.writable) {
       writeLog("warn", "renderer.identification", "串口未连接，无法执行自动辨识");
       set({
@@ -1633,6 +1648,11 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       ) {
         nextConfig.scoreProfile = "conservative";
       }
+      if (state.applicationMode === "position-loop") {
+        if (field === "targetSetpoint" || field === "maxStepDelta") {
+          Object.assign(nextConfig, normalizePositionOptimizationConfig(nextConfig));
+        }
+      }
 
       nextConfig.customScoreWeights = sanitizeCustomScoreWeights(
         nextConfig.customScoreWeights
@@ -1708,6 +1728,24 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           updatedAt: Date.now()
         },
         statusHint: "目标值正负变化范围必须大于 0"
+      });
+      return;
+    }
+
+    const positionRangeError =
+      state.applicationMode === "position-loop"
+        ? validatePositionOptimizationConfig(state.optimization.config)
+        : null;
+    if (positionRangeError) {
+      set({
+        optimization: {
+          ...state.optimization,
+          status: "failed",
+          activeTask: "step-test",
+          message: positionRangeError,
+          updatedAt: Date.now()
+        },
+        statusHint: positionRangeError
       });
       return;
     }
@@ -1992,7 +2030,10 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     const validationError = validateOptimizationTarget(
       baselineSetpoint,
       state.optimization.config
-    );
+    ) ??
+      (state.applicationMode === "position-loop"
+        ? validatePositionOptimizationConfig(state.optimization.config)
+        : null);
     if (validationError) {
       writeLog("warn", "renderer.optimization", "闭环优化目标值校验失败", {
         baselineSetpoint,
@@ -2878,6 +2919,13 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       }
       }
 
+      if (!baselineMetrics || !bestMetrics) {
+        throw new Error("闭环自动优化基线结果缺失");
+      }
+
+      const finalBaselineMetrics = baselineMetrics;
+      const finalBestMetrics = bestMetrics;
+
       set((current) => ({
         pidSession: replaceDraftPid(
           current.pidSession,
@@ -2894,8 +2942,8 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
           result: {
             bestPid: clonePid(bestPid),
             baselinePid: clonePid(baselinePid),
-            baselineMetrics,
-            bestMetrics,
+            baselineMetrics: finalBaselineMetrics,
+            bestMetrics: finalBestMetrics,
             roundsCompleted: completedRounds,
             acceptedTrials
           },
@@ -2906,8 +2954,8 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       writeLog("info", "renderer.optimization", "闭环自动优化完成", {
         bestPid,
         baselinePid,
-        baselineMetrics,
-        bestMetrics,
+        baselineMetrics: finalBaselineMetrics,
+        bestMetrics: finalBestMetrics,
         completedRounds,
         acceptedTrials
       });
@@ -2998,9 +3046,18 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   async setApplicationMode(mode) {
     const state = get();
     const previousMode = state.applicationMode;
+    const previousOptimization = state.optimization;
     const modeLabel = applicationModeLabel(mode);
+    const nextOptimization =
+      mode === "position-loop"
+        ? {
+            ...state.optimization,
+            config: normalizePositionOptimizationConfig(state.optimization.config)
+          }
+        : state.optimization;
     set({
       applicationMode: mode,
+      optimization: nextOptimization,
       autoIdentificationCaptureMs: resolveAutoIdentificationCaptureMs(mode),
       statusHint: state.connection.writable
         ? `正在切换到${modeLabel}...`
@@ -3031,6 +3088,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       });
       set({
         applicationMode: previousMode,
+        optimization: previousOptimization,
         autoIdentificationCaptureMs: resolveAutoIdentificationCaptureMs(previousMode),
         statusHint: error instanceof Error ? error.message : "切换应用背景模式失败"
       });
@@ -3047,34 +3105,15 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   async openConnection() {
-    const { connectionConfig } = get();
-    const connection = await window.pidApi.openConnection(connectionConfig);
+    const { applicationMode, connectionConfig } = get();
+    const connection = await window.pidApi.openConnection(
+      connectionConfig,
+      applicationMode
+    );
     set({
-      connection
+      connection,
+      statusHint: connection.message
     });
-    if (connection.writable) {
-      try {
-        const applicationMode = get().applicationMode;
-        const result = await window.pidApi.setDeviceApplicationMode(applicationMode);
-        writeLog("info", "renderer.applicationMode", "连接后已同步应用背景模式", {
-          mode: applicationMode,
-          result
-        });
-        set({
-          statusHint: result.message
-        });
-      } catch (error) {
-        writeLog("error", "renderer.applicationMode", "连接后同步应用背景模式失败", {
-          mode: get().applicationMode,
-          error: normalizeLogError(error)
-        });
-        set({
-          statusHint: `串口已连接，但应用背景同步失败：${
-            error instanceof Error ? error.message : "未知错误"
-          }`
-        });
-      }
-    }
   },
 
   async closeConnection() {
@@ -3083,31 +3122,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   async reconnect() {
-    const connection = await window.pidApi.reconnect();
+    const { applicationMode } = get();
+    const connection = await window.pidApi.reconnect(applicationMode);
     set({ connection });
-    if (connection.writable) {
-      try {
-        const applicationMode = get().applicationMode;
-        const result = await window.pidApi.setDeviceApplicationMode(applicationMode);
-        writeLog("info", "renderer.applicationMode", "重连后已同步应用背景模式", {
-          mode: applicationMode,
-          result
-        });
-        set({
-          statusHint: result.message
-        });
-      } catch (error) {
-        writeLog("error", "renderer.applicationMode", "重连后同步应用背景模式失败", {
-          mode: get().applicationMode,
-          error: normalizeLogError(error)
-        });
-        set({
-          statusHint: `串口已连接，但应用背景同步失败：${
-            error instanceof Error ? error.message : "未知错误"
-          }`
-        });
-      }
-    }
+    set({
+      statusHint: connection.message
+    });
   },
 
   async writePidAndRemember(pid) {
@@ -3173,6 +3193,20 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     if (!Number.isFinite(value)) {
       set({
         statusHint: "目标值必须是有效数字"
+      });
+      return;
+    }
+
+    const positionRangeError =
+      state.applicationMode === "position-loop" ? validatePositionSetpoint(value) : null;
+    if (positionRangeError) {
+      writeLog("warn", "renderer.control", "位置环目标角度超出范围，拒绝下发", {
+        value,
+        min: POSITION_ANGLE_MIN,
+        max: POSITION_ANGLE_MAX
+      });
+      set({
+        statusHint: positionRangeError
       });
       return;
     }

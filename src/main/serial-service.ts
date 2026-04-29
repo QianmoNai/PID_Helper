@@ -25,7 +25,11 @@ import { createNoopLogger, type AppLogger } from "@main/app-logger";
 import { FeedbackProtocolParser, type ParsedRxFrame } from "@main/protocol-parser";
 import { formatPidCommand } from "@main/pid-command";
 import { SettingsRepository } from "@main/settings-repository";
-import { MOCK_PORT_PATH } from "@shared/constants";
+import {
+  MOCK_PORT_PATH,
+  POSITION_ANGLE_MAX,
+  POSITION_ANGLE_MIN
+} from "@shared/constants";
 import {
   describeControlCommandFrame,
   parseControlCommandFrame
@@ -58,6 +62,17 @@ interface PortSession {
 type ParsedControlCommand = NonNullable<ReturnType<typeof parseControlCommandFrame>>;
 
 const TRACE_HISTORY_LIMIT = 500;
+
+const validatePositionAngleSetpoint = (value: number): void => {
+  if (value < POSITION_ANGLE_MIN || value > POSITION_ANGLE_MAX) {
+    throw new Error(
+      `位置环目标角度必须在 ${POSITION_ANGLE_MIN}° ~ ${POSITION_ANGLE_MAX}° 范围内`
+    );
+  }
+};
+
+const applicationModeLabel = (mode: ApplicationMode): string =>
+  mode === "speed-loop" ? "速度环 PID 调节模式" : "位置环 PID 调节模式";
 
 const formatTraceText = (buffer: Buffer): string =>
   Array.from(buffer)
@@ -409,6 +424,9 @@ class MockPortSession implements PortSession {
       if (!Number.isFinite(command.args[0])) {
         throw new Error("Mock 设备收到非法目标值");
       }
+      if (this.applicationMode === "position-loop") {
+        validatePositionAngleSetpoint(command.args[0]);
+      }
       this.closedLoopSetpoint = command.args[0];
       return {
         command: "SP",
@@ -468,6 +486,7 @@ export class SerialService extends EventEmitter {
   };
   private nextCommandSequence = 0;
   private lastConfig?: PortConfig;
+  private applicationMode: ApplicationMode = "speed-loop";
   private pendingAck?:
     | {
         expectedCommand: string;
@@ -494,6 +513,9 @@ export class SerialService extends EventEmitter {
     const settings = await this.settingsRepository.load();
     if (settings.recentConnection) {
       this.lastConfig = settings.recentConnection;
+    }
+    if (settings.applicationMode) {
+      this.applicationMode = settings.applicationMode;
     }
     return settings;
   }
@@ -529,7 +551,11 @@ export class SerialService extends EventEmitter {
     ];
   }
 
-  async openConnection(config: PortConfig, reconnect = false): Promise<ConnectionSnapshot> {
+  async openConnection(
+    config: PortConfig,
+    reconnect = false,
+    applicationMode: ApplicationMode = this.applicationMode
+  ): Promise<ConnectionSnapshot> {
     if (this.activeSession) {
       this.logger.info("serial.connection", "打开新连接前关闭已有连接", {
         currentPath: this.activeSession.config.path,
@@ -566,19 +592,36 @@ export class SerialService extends EventEmitter {
 
       this.activeSession = session;
       await this.settingsRepository.saveRecentConnection(config);
+      const modeResult = await this.setApplicationMode(applicationMode).catch((error) => {
+        const message = error instanceof Error ? error.message : "未知错误";
+        throw new Error(`应用背景同步失败：${message}`);
+      });
+      const modeLabel = applicationModeLabel(applicationMode);
       this.emitConnection({
         state: "connected",
-        message: `已连接 ${config.path}`,
+        message: `已连接 ${config.path}，已同步${modeLabel}`,
         writable: true,
         config
       });
       this.logger.info("serial.connection", "串口连接成功", {
         path: config.path,
-        mock: config.path === MOCK_PORT_PATH
+        mock: config.path === MOCK_PORT_PATH,
+        applicationMode,
+        modeResult
       });
       return this.getConnectionSnapshot();
     } catch (error) {
       const message = error instanceof Error ? error.message : "串口连接失败";
+      if (this.activeSession) {
+        const failedSession = this.activeSession;
+        this.activeSession = undefined;
+        await failedSession.close().catch((closeError) => {
+          this.logger.error("serial.connection", "连接失败后关闭串口失败", {
+            config,
+            error: closeError
+          });
+        });
+      }
       this.emitConnection({
         state: "failed",
         message,
@@ -623,7 +666,9 @@ export class SerialService extends EventEmitter {
     return this.getConnectionSnapshot();
   }
 
-  async reconnect(): Promise<ConnectionSnapshot> {
+  async reconnect(
+    applicationMode: ApplicationMode = this.applicationMode
+  ): Promise<ConnectionSnapshot> {
     if (!this.lastConfig) {
       this.emitConnection({
         state: "failed",
@@ -633,7 +678,7 @@ export class SerialService extends EventEmitter {
       this.logger.warn("serial.connection", "请求重连但没有历史串口配置");
       return this.getConnectionSnapshot();
     }
-    return this.openConnection(this.lastConfig, true);
+    return this.openConnection(this.lastConfig, true, applicationMode);
   }
 
   async writePid(pid: PidValues): Promise<PidWriteResult> {
@@ -642,8 +687,8 @@ export class SerialService extends EventEmitter {
       traceLabel: "TX PID",
       expectedAck: "PID",
       successMessage: "设备已确认 PID 参数",
-      onResolve: () => {
-        return this.settingsRepository.saveLastAppliedPid(pid);
+      onResolve: async () => {
+        await this.settingsRepository.saveLastAppliedPid(pid);
       }
     }) as Promise<PidWriteResult>;
   }
@@ -692,6 +737,9 @@ export class SerialService extends EventEmitter {
     if (this.controlSnapshot.mode !== "closed") {
       throw new Error("当前未处于闭环模式，无法设置目标值");
     }
+    if (this.applicationMode === "position-loop") {
+      validatePositionAngleSetpoint(value);
+    }
 
     return this.sendCommand(formatSetpointCommand(value, this.allocateCommandSequence()), {
       traceLabel: "TX 目标值",
@@ -717,7 +765,10 @@ export class SerialService extends EventEmitter {
         successMessage:
           mode === "speed-loop"
             ? "设备已切换到速度环 PID 调节模式"
-            : "设备已切换到位置环 PID 调节模式"
+            : "设备已切换到位置环 PID 调节模式",
+        onResolve: () => {
+          this.applicationMode = mode;
+        }
       }
     );
   }

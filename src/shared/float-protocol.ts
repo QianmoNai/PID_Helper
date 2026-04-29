@@ -180,7 +180,10 @@ export const parseAckFrame = (frame: Buffer): AckFrameData | null => {
   const statusCode = rawStatusCode;
   const sequence = rawSequence;
 
-  if (![FLOAT_PROTOCOL_STATUS.ok, FLOAT_PROTOCOL_STATUS.fail].includes(statusCode)) {
+  if (
+    statusCode !== FLOAT_PROTOCOL_STATUS.ok &&
+    statusCode !== FLOAT_PROTOCOL_STATUS.fail
+  ) {
     return null;
   }
 
