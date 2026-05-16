@@ -2,15 +2,15 @@
 
 ### 效果展示
 
-![](.assets/pid-helper-1.jpg)
+![](assets/pid-helper-1.jpg)
 
 <center>PID 串口调参助手主界面</center>
 
-![](.assets/pid-helper-2.jpg)
+![](assets/pid-helper-2.jpg)
 
 <center>自动辨识与阶跃响应测试</center>
 
-![](.assets/pid-helper-3.jpg)
+![](assets/pid-helper-3.jpg)
 
 <center>闭环自动优化与曲线窗口</center>
 
