@@ -1,5 +1,9 @@
 # PID Helper 下位机对接要求
 
+[English](lower-controller-requirements.en.md) | **简体中文**
+
+[英文总览](../README.md) · [中文总览](../README.zh-CN.md) · [文档索引](README.md)
+
 ## 1. 目的
 
 本文档给下位机/固件开发者使用，说明当前 `PID Helper` 要求下位机满足的最小收发协议。
@@ -14,7 +18,7 @@
 
 详细协议说明见：
 
-- [protocol.md](C:\Users\qianmo\Documents\codex_project\PID_Helper\docs\protocol.md)
+- [protocol.md](protocol.md)
 
 ## 2. 下位机必须支持的接收命令
 
@@ -194,7 +198,7 @@ int preFrame[7] = {
 | 恢复闭环 | MODE(closed) + MODE ACK |
 | 目标值设置 | SP 命令 + SP ACK |
 | 应用背景切换 | APPMODE 命令 + APPMODE ACK |
-| 自动辨识 | MODE / OUT / PID + 连续采样 |
+| 速度环一键自动辨识 | `MODE(closed)` / `SP` / `PID` + 连续采样。位置环当前不跑自动辨识 |
 | 阶跃响应测试 | PID / SP + 连续采样 |
 | 闭环自动优化 | PID / SP + 连续采样 |
 

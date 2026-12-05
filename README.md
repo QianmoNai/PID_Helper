@@ -1,69 +1,83 @@
+**English** | [简体中文](README.zh-CN.md)
+
 # PID Helper
 
-### 效果展示
+Desktop PID tuning assistant for a serial-connected controller. It is an Electron, React, and TypeScript app (version 0.1.0 in `package.json`).
 
-![](assets/pid-helper-1.jpg)
+![PID Helper main window](assets/pid-helper-1.jpg)
 
-<center>PID 串口调参助手主界面</center>
+PID Helper main window
 
-![](assets/pid-helper-2.jpg)
+![Automatic identification and step-response test](assets/pid-helper-2.jpg)
 
-<center>自动辨识与阶跃响应测试</center>
+Automatic identification and step-response test
 
-![](assets/pid-helper-3.jpg)
+![Closed-loop optimization and the curve window](assets/pid-helper-3.jpg)
 
-<center>闭环自动优化与曲线窗口</center>
+Closed-loop optimization and the curve window
 
-PID 串口调参助手是一个基于 Electron、React、TypeScript 的桌面工具，用于通过串口连接下位机，实时观察 `target / actual / input / error` 数据流，并完成 PID 参数下发、自动辨识、阶跃响应测试和闭环自动优化。
+The app opens a serial port, plots `target / actual / input / error`, and can send PID values, run speed-loop identification, run a closed-loop step test, and run closed-loop optimization.
 
-当前界面支持两种应用背景：
+The interface has two backgrounds:
 
-- `速度环 PID 调节模式`
-- `位置环 PID 调节模式`
+- Speed-loop PID tuning
+- Position-loop PID tuning
 
-说明：两种背景会切换界面文案和默认采样策略，但当前自动辨识与闭环优化算法仍以单回路阶跃响应和闭环跟踪评分为基础。位置环模式可用于位置环联调参考，不等同于串级位置环专用辨识。
+Switching the background changes labels, the default identification-duration preset, and the `APPMODE` command. It does not switch in a cascaded position-loop identifier. Position-loop mode is a single-loop reference: setpoints are angles from `-180°` to `180°`, and one-click identification is not offered there.
 
-## 主要功能
+## Features
 
-- 串口连接与 Mock Replay：支持真实串口，也内置 `MOCK:REPLAY` 端口用于无硬件联调。
-- 实时曲线：显示目标值、实际值、控制输入、误差，并支持“窗口显示”弹窗查看。
-- PID 参数编辑与下发：支持修改 `P / I / D` 草稿值，并通过 ACK 确认生效。
-- 已生效 PID 反馈：从串口采样帧中的 `kp / ki / kd` 持续更新，而不是只依赖本地草稿。
-- 自动辨识：通过开环阶跃响应估算 PID 初值，并自动下发。
-- 固定时长辨识：速度环默认采样 `5s`，位置环默认采样 `8s`，稳态检测只作为采样质量提示。
-- 阶跃响应测试：按 `SP -> SP - 范围 -> SP -> SP + 范围 -> SP` 四段路径执行，并展示各段指标。
-- 闭环自动优化：支持分阶段整定和 PSO 粒子群，使用多位置阶跃评分筛选更优 PID。
-- 评分模板：支持平衡型、保守型、执行器保护型。
-- 数据流详情：可查看串口 TX/RX 原始数据。
-- 日志详情：以弹窗查看运行日志，便于定位串口、辨识和优化问题。
+- Serial connection and Mock Replay. Real ports are listed, and the built-in `MOCK:REPLAY` port (`Mock Replay Device`) runs the same command path without hardware.
+- Live curves for target, actual, control input, and error. **窗口显示** opens the same 30-second window in its own window.
+- PID draft editing. **修改参数** sends `P / I / D` and waits for an ACK. Editing the draft does not write the port.
+- Applied PID readout. The “已生效” values prefer `kp / ki / kd` from the latest sample frame, and fall back to the last PID that was acknowledged locally.
+- Separate setpoint send. **下发速度目标** or **下发位置目标** sends `SP` only while the loop is closed.
+- Manual open loop. **进入开环**, **下发固定输出**, **停止输出**, and **恢复闭环** send `MODE` and `OUT`. The host clamps the output draft to `0.000 ~ 1.000`. The draft starts at `0.15`.
+- Speed-loop one-click identification. **一键自动辨识** runs a closed-loop `P -> I -> D` search around the current speed setpoint and then sends the recommended PID. The panel is hidden in position-loop mode.
+- Step-response test. A fixed closed-loop path, `SP -> SP - range -> SP -> SP + range -> SP`, with per-segment metrics. It does not search for a new PID.
+- Closed-loop optimization. Staged tuning or PSO, scored on a three-point step around the center setpoint. Templates are balanced, conservative, and actuator-friendly. Advanced options add custom weights.
+- Raw TX/RX in **数据流详情**, and the log file in **日志详情**.
 
-## 快速开始
+## Quick start
 
-安装依赖：
+Install dependencies:
 
 ```bash
 npm install
 ```
 
-开发运行：
+Run in development:
 
 ```bash
 npm run dev
 ```
 
-运行测试：
+Run tests:
 
 ```bash
 npm test
 ```
 
-构建应用：
+`npm run test:watch` starts Vitest in watch mode. `npm run build` runs `electron-vite build`. `npm run preview` serves the built renderer.
+
+`package.json` does not declare a Node.js engine range. The scripts above are the ones the repository defines.
+
+Windows x64 packages are the only electron-builder targets in this tree:
 
 ```bash
-npm run build
+npm run pack:win
+npm run dist:win
 ```
 
-Windows 打包：
+- `pack:win` builds an unpacked directory: `release/win-unpacked/PID Helper.exe`
+- `dist:win` builds the portable file and the NSIS installer
+
+With the current `0.1.0` version and `productName` `PID Helper`, those artifacts are named:
+
+- `release/PID Helper-Portable-0.1.0.exe`
+- `release/PID Helper-Setup-0.1.0.exe`
+
+The NSIS installer is not one-click and allows a custom directory. If Windows code-signing discovery blocks the pack step, this command turns that discovery off and skips editing the executable signature:
 
 ```powershell
 $env:CSC_IDENTITY_AUTO_DISCOVERY='false'
@@ -71,202 +85,173 @@ npm run build
 npx electron-builder --win portable nsis --x64 --config.win.signAndEditExecutable=false
 ```
 
-打包产物位于 `release/`：
+## Basic use
 
-- `release/win-unpacked/PID Helper.exe`：目录版，可直接运行
-- `release/PID Helper-Portable-0.1.0.exe`：单文件便携版
-- `release/PID Helper-Setup-0.1.0.exe`：安装包
+1. Open the app. The default port is `MOCK:REPLAY` at `115200` 8N1. Baud choices are `9600`, `57600`, `115200`, and `230400`. Data bits are 7 or 8, stop bits are 1 or 2, and parity is none, even, or odd.
+2. Click **打开串口** and wait until the curves move.
+3. Under **参数编辑与下发**, choose the speed-loop or position-loop background.
+4. Change the PID draft if needed, then click **修改参数**. Send the setpoint with the separate setpoint button. That button stays disabled in open loop.
+5. For a speed-loop starting point, open **自动辨识**, set a non-zero speed SP (absolute value at least `0.5`), and click **一键自动辨识**. Position-loop mode does not show this panel. Use manual PID, the step test, or closed-loop optimization there.
+6. To inspect the current PID, open **阶跃响应测试**, set SP and the plus/minus range, and start the test. The loop must already be closed.
+7. To search, open the closed-loop optimizer, choose staged tuning or PSO, choose a score template, and start **速度环自动优化** or **位置环自动优化**.
+8. Use **开环输出与模式切换** when you need a fixed open-loop output. Restore closed loop before a step test or optimization run.
 
-## 基本使用流程
+## Speed-loop identification
 
-1. 打开应用，选择真实串口或 `Mock Replay Device`。
-2. 点击“打开串口”，确认实时曲线开始刷新。
-3. 在“参数编辑与下发”中选择应用背景：速度环或位置环。
-4. 根据需要修改 PID 草稿值，点击“修改参数”下发。
-5. 若要估算初值，进入“自动辨识”，点击“一键自动辨识”。速度环会执行 `P -> I -> D` 分阶段辨识，位置环仍使用开环阶跃辨识。
-6. 若要观察闭环性能，进入“阶跃响应测试”，设置 SP 和正负范围后开始测试。
-7. 若要自动调参，进入“闭环自动优化”，选择分阶段整定或 PSO，并选择评分模板。
+One-click identification follows the speed-loop background only.
 
-## 自动辨识
+- The run stays in closed loop.
+- It uses the speed SP on the identification form as the single test point.
+- `P` is searched with `I = 0` and `D = 0`. The pure-P score prefers a steady error of about `18%`, inside `15% ~ 20%`.
+- `I` then starts at `0` and increases in small steps while `P` stays fixed and `D` stays `0`.
+- `D` then starts at `0` with `P` and `I` fixed, and is kept only while it does not make the response worse.
+- The recommended PID is sent automatically. When the run ends, the session returns to closed loop and sets the setpoint to the identification SP. If the search throws, or the final PID send does not get an ACK, it tries to write back the PID from before the run.
 
-自动辨识会根据当前应用背景采用不同策略：
+The duration field defaults to `3.0s` in speed-loop mode and can be set from `1.5s` to `30s`. That value is a reference cap for one observation. Each stage clamps it again:
 
-- 速度环：使用闭环分阶段辨识。软件会先在 `I=0, D=0` 下逐步试探 `P`，选出纯 P 下稳态误差 `15% ~ 20%`、目标约 `18%` 的 `P`；随后固定 `P`，让 `I` 从 `0` 开始小步增加；最后固定 `P/I`，让 `D` 从 `0` 开始细调。
-- 位置环：继续使用开环阶跃响应估算过程增益 `K`、滞后时间 `L`、时间常数 `T`，再计算 PID 初值。
+- `P`: `1.8s ~ 3.2s`, using `55%` of the reference
+- `I`: `2.4s ~ 4.2s`, using `75%` of the reference
+- `D`: `2.0s ~ 3.6s`, using `65%` of the reference
 
-速度环分阶段流程：
+At the default `3s` reference those clamps land on `1.8s`, `2.4s`, and `2.0s`. There is a `900ms` settle after each setpoint write and before the PID write. The `P` search tries at most 18 candidates.
 
-- 切换到闭环模式。
-- 使用当前速度目标 `SP` 做单点闭环测试。
-- `P` 阶段临时使用 `I=0, D=0`，逐步增大 `P`，按末段静差和波动选出合适的 `P`。
-- `I` 阶段固定 `P`、保持 `D=0`，让 `I` 从 `0` 开始小步增加，优先消除静差。
-- `D` 阶段固定 `P/I`，让 `D` 从 `0` 开始细调，优先压制超调和抖动。
-- 最终自动下发推荐 PID。
+The quality line says **已稳定** when the chosen `D` stage ends with overshoot at or below `12%` and actual ripple at or below `8%`. Otherwise it says **未完全稳定** and still keeps the PID it found.
 
-位置环开环流程：
+`src/shared/pid-identification.ts` still contains `estimatePidFromStepResponse`, an open-loop step estimator for process gain `K`, dead time `L`, and time constant `T`. `runAutoIdentification` does not call it. Position-loop mode returns immediately with “位置环背景下不启用自动辨识，请使用阶跃响应测试或闭环自动优化”. Speed-loop mode returns when the staged search finishes. The open-loop buttons remain the way to send `MODE` and `OUT` by hand.
 
-- 切换到开环模式。
-- 输出先归零并短暂等待。
-- 下发固定开环输出。
-- 固定采样一段时间。
-- 根据响应曲线计算 PID 初值。
-- 自动下发推荐 PID。
-- 停止开环输出并恢复闭环模式。
+Switching to position-loop mode resets the hidden duration preset to `8s`. That preset is not shown, and identification does not run.
 
-默认采样时长：
+## Step-response test
 
-- 速度环：`3s`
-- 位置环：`8s`
-- 可在界面手动调整，范围 `1.5s ~ 30s`
+The step test watches the PID already in effect. It writes that PID once at the start (Mock Replay raises it to a small floor first), confirms closed loop, then only changes `SP`. It does not compute an optimization score and does not search for a better PID.
 
-采样质量提示：
-
-- 如果响应已基本稳定，会显示“已稳定”。
-- 如果固定时间内未完全稳定，仍会给出 PID，但会提示可能需要延长采样时长。
-
-位置环开环辨识策略已针对快响应场景做保护：
-
-- 降低 `lambda` 最小值，避免 `P` 被压得过小。
-- 给积分时间 `Ti` 增加下限，避免 `I` 在快响应下过大。
-- 对 `T` 很小、`L` 接近 0 的场景，优先避免 `I > P` 造成抖动。
-
-## 阶跃响应测试
-
-阶跃响应测试用于观察当前 PID 在闭环下的跟踪表现，不会计算综合分数，也不会自动修改 PID。
-
-测试路径：
+Path, after a `2.5s` capture at the center SP:
 
 ```text
-SP -> SP - 范围 -> SP -> SP + 范围 -> SP
+SP -> SP - range -> SP -> SP + range -> SP
 ```
 
-每段会记录：
+Each of the four segments is captured for `4s`. The panel shows, for each segment, the target, settling time, and steady-state error. The summary shows settling time, steady-state error, and overshoot. The metric record also keeps ITAE and control ripple.
 
-- 目标值
-- 调节时间
-- 稳态误差
-- 超调
-- 控制输出抖动
+In position-loop mode every point is limited to `-180° ~ 180°`. The test refuses to start when the three points are closer than `0.1`.
 
-## 闭环自动优化
+## Closed-loop optimization
 
-闭环自动优化会围绕当前已生效 PID 生成候选 PID，通过实际闭环阶跃响应评分决定是否保留。
+Optimization builds candidate PIDs around the PID currently in effect and keeps a candidate only when the closed-loop step score accepts it. The form starts at strategy **分阶段整定**, template **保守型**, center SP `24`, and range `6`.
 
-优化策略：
+- Staged tuning follows `P -> I -> D -> a small final trim`. The `P` stage keeps the current `I` and `D`. The `I` stage takes small integral steps. The `D` stage tries derivative when overshoot or ripple is high. A fast pre-check can reject an obviously risky candidate before the full three-point run.
+- PSO searches a small swarm around the current PID. Swarm size is `2 ~ 8` (default `4`). Iterations are `1 ~ 12` (default `3`). Each particle is pre-screened first.
 
-- 分阶段整定：按 `P -> I -> D -> 小范围微调` 执行，更稳、更接近人工调参流程。
-- PSO 粒子群：围绕当前 PID 做保守粒子群搜索，适合已有较好初值后继续探索。
+Score templates:
 
-分阶段整定当前行为：
+- **平衡型**: ITAE `45%`, overshoot `20%`, settling time `20%`, steady error `10%`, control ripple `5%`.
+- **保守型**: ITAE `35%`, overshoot `30%`, settling time `15%`, steady error `10%`, control ripple `10%`. This is the default.
+- **执行器保护型**: ITAE `30%`, overshoot `20%`, settling time `15%`, steady error `10%`, control ripple `25%`.
+- **自定义权重**: shown only while advanced options are on. The five sliders are stored as percentages and normalized to 100%. The initial custom weights are `20%` each. Turning advanced options off while this template is selected returns the template to **保守型**.
 
-- P 阶段会保留当前 `I / D`，只调整 `P`。
-- I 阶段小步增加积分，用于消除静差。
-- D 阶段只在超调或抖动偏大时尝试加入微分。
-- 候选 PID 会先做快速预筛，明显高风险时提前回退。
+Advanced options also store the staged candidate percentages and the micro-adjustment percent. Each staged percentage produces a negative candidate and a positive candidate.
 
-评分模板：
-
-- 平衡型：兼顾误差、超调和调节时间。
-- 保守型：更强调压制超调和振荡，默认更稳。
-- 执行器保护型：更关注控制输出抖动和执行器负担。
+During a trial the actual value will not sit on the target. That is the candidate under test. Whether it is kept depends on the score and the safety check.
 
 ## Mock Replay
 
-应用默认提供 `MOCK:REPLAY` 端口，用于在没有真实设备时验证完整链路。
+`MOCK:REPLAY` is always offered so the UI, frame parser, ACK path, identification, step test, and optimizer can be exercised without a device.
 
-Mock 支持：
+The mock session:
 
-- 持续发送采样帧。
-- 响应 PID、MODE、OUT、SP、APPMODE 命令。
-- 返回 ACK。
-- 模拟开环阶跃响应。
-- 模拟闭环目标跟踪、执行器死区、延迟和噪声。
+- streams sample frames
+- accepts `PID`, `MODE`, `OUT`, `SP`, and `APPMODE`
+- returns ACKs
+- simulates an open-loop step
+- simulates closed-loop tracking with actuator lag, a deadband, delay, and noise
 
-Mock 适合验证 UI、串口协议、自动辨识和闭环优化流程，但不代表真实电机的全部动态特性。真实电机仍需要现场限幅、安全保护和逐步调参。
+It is not a full motor model. A real plant still needs its own limits, protection, and a careful first tune.
 
-## 串口协议
+## Serial protocol
 
-当前协议是小端二进制混合协议，不再是旧的文本 `STX / ETX + checksum` 协议。
+The live protocol is little-endian binary. It is not the older text `STX / ETX + checksum` framing.
 
-详细协议文档：
-
-- [docs/protocol.md](docs/protocol.md)
-- [docs/lower-controller-requirements.md](docs/lower-controller-requirements.md)
-
-上行采样帧：
+Uplink sample frame:
 
 ```text
 [timestamp_ms, actual, target, input, error, kp, ki, kd] + 00 00 80 7f
 ```
 
-字段要求：
+`timestamp_ms` is `uint32` little-endian. The other seven fields are `float32` little-endian. The payload is `32` bytes. The four tail bytes are the `float +Inf` pattern `0x7F800000`.
 
-- `timestamp_ms` 为 `uint32 little-endian`
-- 其余字段为 `float32 little-endian`
-- 采样帧 payload 固定为 `1 * uint32 + 7 * float32 = 32 bytes`
-
-上行 ACK 帧：
+Uplink ACK, four `float32` values plus the same tail:
 
 ```text
 [commandId, statusCode, value, seq] + 00 00 80 7f
 ```
 
-下行控制命令帧：
+`statusCode` is `1` for success and `0` for failure. The host waits for one ACK at a time, checks `commandId` and `seq`, and times out at `1500ms`.
+
+Downlink command, 17 bytes:
 
 ```text
 AA 55 cmd seq arg0 arg1 arg2 sum
 ```
 
-命令 ID：
+`arg0 / arg1 / arg2` are `float32` little-endian. `sum` is the low 8 bits of the sum of the first 16 bytes.
 
-- `1`：PID
-- `2`：MODE
-- `3`：OUT
-- `4`：SP
-- `5`：APPMODE
+| cmd | Command | Arguments |
+| --- | --- | --- |
+| `1` | `PID` | `kp`, `ki`, `kd` |
+| `2` | `MODE` | `1.0` open, `0.0` closed; the other two arguments are `0` |
+| `3` | `OUT` | open-loop output, clamped to `0 ~ 1` before send |
+| `4` | `SP` | setpoint. In position-loop mode this is an angle from `-180` to `180` |
+| `5` | `APPMODE` | `0` speed-loop, `1` position-loop |
 
-`APPMODE` 用于让上位机控制当前调节背景：
+An image preamble in the JustFloat / FireWater style is recognized and skipped. This app has no image view.
 
-- `arg0 = 0`：速度环 PID 调节模式
-- `arg0 = 1`：位置环 PID 调节模式
-- `arg1 / arg2 = 0`
+Field-level rules, ACK `value` meanings, and the firmware checklist:
 
-当前仓库已实现上位机发送、Mock 响应和协议约定；真实下位机固件需要按该命令在运行时切换当前 PID 调节背景，并返回 `APPMODE` ACK。
+- [docs/protocol.md](docs/protocol.md) (Chinese) · [docs/protocol.en.md](docs/protocol.en.md)
+- [docs/lower-controller-requirements.md](docs/lower-controller-requirements.md) (Chinese) · [docs/lower-controller-requirements.en.md](docs/lower-controller-requirements.en.md)
+- [docs/README.md](docs/README.md)
 
-## 项目结构
+The host sends these commands and the mock port answers them. A real controller has to implement the same frames, including `APPMODE` and its ACK, if the background switch should change which PID the device is tuning.
+
+## Repository layout
 
 ```text
-src/main/       Electron 主进程、串口服务、协议解析、日志、窗口管理
-src/renderer/   React 界面、状态管理、图表和各功能面板
-src/shared/     PID 算法、协议工具、类型定义和通用逻辑
-tests/          Vitest 单元测试和串口 Mock 流程测试
-docs/           串口协议和下位机对接说明
-release/        Windows 打包产物
+src/main/       Electron main process, serial port, parser, log, windows
+src/renderer/   React UI, session store, chart, and panels
+src/shared/     PID math, protocol helpers, and shared types
+tests/          Vitest unit tests and serial mock flows
+docs/           Protocol and controller requirements
+assets/         README screenshots
+release/        Windows pack output (gitignored)
 ```
 
-## 本地持久化
+`openspec/changes/pid-serial-tuning-assistant/` is the original change proposal. It is not the user guide.
 
-应用会保存：
+## Local persistence
 
-- 最近一次串口配置
-- 最近一次成功下发并收到 ACK 的 PID
-- 当前应用背景模式
+Electron `userData` stores:
 
-日志会写入应用日志目录，并可通过“日志详情”窗口直接查看。
+- `pid-helper.settings.json`: last port settings, last PID that received an ACK, current application background, and optimization preferences (template, custom weights, staged percentages, micro-adjustment, advanced-options visibility)
+- `logs/pid-helper.log`: the file shown by **日志详情**
 
-## 常用排查
+## Troubleshooting
 
-- 如果 PID 下发后界面没有更新“已生效”值，先检查下位机采样帧里的 `kp / ki / kd` 是否持续回传真实生效值。
-- 如果自动辨识提示反馈变化过小，增大开环输出或延长采样时长。
-- 如果自动辨识 `P` 偏小、`I` 偏大，优先检查 `actual` 是否过快到达稳态，以及过程增益 `K` 是否被估得过大。
-- 如果闭环优化前期实际值不等于目标值，这是候选 PID 测试过程中的正常现象；最终是否保留取决于评分和安全门限。
-- 如果打包时提示输出文件被占用，请关闭正在运行的旧 exe 或等待杀毒软件释放文件锁。
+- If **已生效** does not change after a PID send, check that sample frames keep reporting the `kp / ki / kd` the device is actually using.
+- Speed-loop identification refuses a setpoint whose absolute value is below `0.5`.
+- If identification reports that it did not fully settle, the PID is still delivered. Raise the reference duration if the stage windows are too short for the plant.
+- While optimization is trying candidates, actual and target will differ. The final keep-or-rollback decision is the score and the safety check.
+- If a Windows pack says the output file is in use, close the running `PID Helper.exe` or wait for the file lock to clear.
 
-## 已知限制
+## Limits
 
-- 当前只支持单设备、单控制环。
-- 图表只保留最近 30 秒、最多 600 个样本。
-- 自动辨识是初值估算，不等同于完整闭环最优控制。
-- 位置环模式目前复用单回路阶跃辨识和闭环跟踪评分流程。
-- 位置环目标值按角度处理，范围限制为 `-180° ~ 180°`。
-- Mock Replay 用于功能联调，不保证覆盖真实电机的所有噪声、时延、饱和和机械异常。
+- One device and one loop at a time.
+- The sample buffer keeps the last `30s` and at most `600` samples. The chart draws at most `240` points and refreshes every `100ms`.
+- Speed-loop identification is a starting point, not a proof of the best closed-loop PID.
+- Position-loop mode reuses the single-loop step score for tests and optimization. It does not run one-click identification, and it is not a cascaded position-loop identifier.
+- Position setpoints are angles from `-180°` to `180°`.
+- Mock Replay does not cover every noise, delay, saturation, or mechanical fault of a real motor.
+- electron-builder in this repository targets Windows x64 portable and NSIS only.
+
+---
+
+[简体中文](README.zh-CN.md) · [Doc index](docs/README.md)
