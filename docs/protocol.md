@@ -1,5 +1,9 @@
 # PID Helper 串口混合二进制协议
 
+[English](protocol.en.md) | **简体中文**
+
+[英文总览](../README.md) · [中文总览](../README.zh-CN.md) · [文档索引](README.md)
+
 ## 1. 范围
 
 本文档描述当前 `PID Helper` 代码实际使用的串口协议。
@@ -52,9 +56,11 @@
 
 ```text
 uplink telemetry: <uint32 timestamp_ms> + 7 * <float32> + 00 00 80 7f
-uplink ack:       N * <float32> + 00 00 80 7f
+uplink ack:       4 * <float32> + 00 00 80 7f
 downlink command: AA 55 + <cmd:u8> + <seq:u8> + 3 * <float32> + <sum:u8>
 ```
+
+上位机用长度区分 ACK 和采样帧：ACK payload 是 16 字节（4 个 float），采样 payload 是 32 字节。
 
 ### 2.4 图片前导帧结构
 
@@ -109,8 +115,9 @@ int preFrame[7] = {
 规则：
 
 - 采样帧 payload 必须严格为 `1 * uint32 + 7 * float32 = 32` 字节
-- 所有解析结果会量化到 3 位小数
-- 若字段数量不是 8，当前版本会把该帧视为异常帧并丢弃
+- 解析后的浮点字段经 `normalizeFloatValue` 归一化：先按 float32 舍入，再保留 7 位有效数字。这不是固定 3 位小数
+- 日志和部分界面文案会用 `toFixed(3)` 显示，不改写采样帧里的 float32
+- 若 payload 不是这 32 字节，当前版本会把该帧视为异常帧并丢弃
 
 ## 3.2 ACK 帧
 
@@ -295,25 +302,34 @@ AA 55 05 seq appmode 0.0 0.0 sum
 | 固定输出 | 发送 `AA 55 03 seq output 0.0 0.0 sum`，等待 `OUT` ACK |
 | 目标值下发 | 发送 `AA 55 04 seq setpoint 0.0 0.0 sum`，等待 `SP` ACK |
 | 应用背景切换 | 发送 `AA 55 05 seq appmode 0.0 0.0 sum`，等待 `APPMODE` ACK |
-| 自动辨识 | 本地算法编排 `MODE -> OUT -> PID -> OUT -> MODE` |
-| 阶跃响应测试 | 本地算法编排 `PID -> SP -> SP -> SP -> SP` |
-| 闭环自动优化 | 本地算法编排多轮 `PID + SP` |
+| 一键自动辨识（仅速度环） | 本地编排多轮 `MODE(closed) + SP + PID`，最后下发推荐 PID，并恢复闭环与目标 SP |
+| 阶跃响应测试 | 先 `MODE(closed)` 并写入当前 PID，再按中心 SP 与四段路径下发 `SP` |
+| 闭环自动优化 | 本地编排多轮 `PID + SP`，候选可先做快速预筛 |
 
 ## 6. 自动辨识时序
 
-当前自动辨识流程：
+当前界面里的“一键自动辨识”只在速度环 PID 调节模式下可用。位置环模式会隐藏该面板。若仍调用辨识流程，会话会直接失败，并提示改用阶跃响应测试或闭环自动优化。
 
-1. 发 `MODE(open)`
-2. 发 `OUT(0.000)`
-3. 等待约 `450ms`
-4. 发 `OUT(targetOutput)`
-5. 读取采样帧，等待进入稳态
-6. 上位机本地计算 PID 初值
-7. 发 `PID(kp, ki, kd)`
-8. 发 `OUT(0.000)`
-9. 发 `MODE(closed)`
+速度环每一次试探的串口顺序是：
 
-当前自动辨识依赖：
+1. 发 `MODE(closed)`
+2. 发 `SP(目标速度)`
+3. 等待约 `900ms`
+4. 发 `PID(kp, ki, kd)`
+5. 读取采样帧，按该阶段的固定时长观测
+6. 按 `P -> I -> D` 重复上述试探
+7. 成功时发最终推荐 `PID`。搜索中途失败，或这次下发没有 ACK 时，改回辨识前的 PID
+8. 无论成败，再发 `MODE(closed)` 和这次辨识使用的目标 `SP`
+
+`P` 阶段临时使用 `I=0, D=0`。`I` 阶段固定已选 `P`，并保持 `D=0`。`D` 阶段固定已选 `P/I`。速度目标的绝对值需要至少 `0.5`。界面上的采样时长默认 `3s`，可调范围 `1.5s ~ 30s`；它是每个阶段单次观测的参考上限，实际还会被夹到：
+
+- `P`：`1.8s ~ 3.2s`，取参考时长的 `55%`
+- `I`：`2.4s ~ 4.2s`，取参考时长的 `75%`
+- `D`：`2.0s ~ 3.6s`，取参考时长的 `65%`
+
+`src/shared/pid-identification.ts` 里仍有开环阶跃估算 `estimatePidFromStepResponse`。它根据过程增益 `K`、滞后 `L` 和时间常数 `T` 计算 PID 初值。当前 `runAutoIdentification` 不会调用它：位置环在进入该路径前返回，速度环在分阶段流程结束后返回。手动开环仍由“开环输出与模式切换”面板发送 `MODE` / `OUT`。
+
+速度环辨识依赖采样帧中的：
 
 - `actual`
 - `target`
@@ -324,14 +340,15 @@ AA 55 05 seq appmode 0.0 0.0 sum
 
 ## 7. 阶跃响应测试与闭环自动优化
 
-两者都只依赖基础命令：
+两者都在闭环下进行，主要命令是：
 
-- `PID`
-- `MODE`
-- `OUT`
+- `PID`：阶跃测试开始时写入当前生效 PID；优化过程中还会写入候选 PID
 - `SP`
+- `MODE(closed)`：阶跃测试开始时会再确认一次闭环
 
-并持续读取采样帧中的：
+`OUT` 不属于这两条流程，只用于手动开环固定输出。
+
+两条流程都持续读取采样帧中的：
 
 - `actual`
 - `target`
